@@ -2,7 +2,7 @@
 Kitagawa Household RPG — Finalized Streamlit Edition
 ========================================================================
 Run in VS Code terminal:
-    pip install streamlit anthropic openai google-genai
+    pip install -r requirements.txt
     streamlit run app.py
 
 Features:
@@ -22,12 +22,16 @@ Features:
   Nami's secret cooking arc & optional basketball-quitting branch)
 - Hazy time-skip generator (impressionistic montage transitions + day-by-day drift)
 - Strictly non-romance, platonic cohabitation / slice-of-life framing
+- Built-in Voice-to-Text microphone input (SpeechRecognition, OpenAI Whisper, or Gemini Audio)
+- GitHub & Streamlit Community Cloud ready (auto-reads st.secrets & environment variables)
 - Live in-app Character & World Editor, Yearly College Calendar, and JSON Save/Load
 """
 
 from __future__ import annotations
 
 import copy
+import hashlib
+import io
 import json
 import os
 import random
@@ -1136,7 +1140,6 @@ def call_llm(
             resp = client.messages.create(
                 model=model_name,
                 max_tokens=2048,
-                temperature=min(1.0, temperature),
                 system=system_prompt,
                 messages=claude_msgs,
             )
@@ -1196,6 +1199,83 @@ def call_llm(
     return "⚠️ Unknown provider."
 
 
+def get_secret(key_name: str, default: str = "") -> str:
+    """Read API key from Streamlit Cloud secrets (GitHub deploy) or local env vars."""
+    try:
+        if key_name in st.secrets:
+            return str(st.secrets[key_name])
+    except Exception:
+        pass
+    return os.environ.get(key_name, default)
+
+
+def transcribe_audio(
+    audio_bytes: bytes,
+    stt_engine: str,
+    stt_api_key: str = "",
+) -> Tuple[str, str]:
+    """Transcribe recorded WAV bytes to text. Returns (transcript, error_message)."""
+    if not audio_bytes:
+        return "", "No audio captured."
+
+    if stt_engine == "Free Web Speech (No Extra Key)":
+        try:
+            import speech_recognition as sr
+        except ImportError:
+            return "", "Missing package. Run `pip install SpeechRecognition`."
+        recognizer = sr.Recognizer()
+        try:
+            with sr.AudioFile(io.BytesIO(audio_bytes)) as source:
+                audio_data = recognizer.record(source)
+            transcript = recognizer.recognize_google(audio_data)
+            return transcript.strip(), ""
+        except sr.UnknownValueError:
+            return "", "Could not understand the audio — try speaking a bit closer to the mic."
+        except Exception as exc:
+            return "", f"SpeechRecognition error: {exc}"
+
+    if stt_engine == "OpenAI Whisper (whisper-1)":
+        if not stt_api_key:
+            return "", "Enter an OpenAI API key (or set OPENAI_API_KEY) for Whisper."
+        try:
+            from openai import OpenAI
+        except ImportError:
+            return "", "Missing package. Run `pip install openai`."
+        try:
+            client = OpenAI(api_key=stt_api_key)
+            audio_file = io.BytesIO(audio_bytes)
+            audio_file.name = "voice_input.wav"
+            resp = client.audio.transcriptions.create(model="whisper-1", file=audio_file)
+            return (resp.text or "").strip(), ""
+        except Exception as exc:
+            return "", f"Whisper transcription error: {exc}"
+
+    if stt_engine == "Google Gemini Audio (gemini-2.5-flash)":
+        if not stt_api_key:
+            return "", "Enter a Gemini API key (or set GEMINI_API_KEY) for Gemini Audio."
+        try:
+            from google import genai
+            from google.genai import types
+        except ImportError:
+            return "", "Missing package. Run `pip install google-genai`."
+        try:
+            client = genai.Client(api_key=stt_api_key)
+            resp = client.models.generate_content(
+                model="gemini-2.5-flash",
+                contents=[
+                    types.Part.from_text(
+                        text="Transcribe this spoken RPG player action verbatim. Output only the transcript."
+                    ),
+                    types.Part.from_bytes(data=audio_bytes, mime_type="audio/wav"),
+                ],
+            )
+            return (resp.text or "").strip(), ""
+        except Exception as exc:
+            return "", f"Gemini Audio transcription error: {exc}"
+
+    return "", "Unknown voice-to-text engine."
+
+
 # ============================================================================
 # 5. SESSION STATE INITIALIZATION
 # ============================================================================
@@ -1223,6 +1303,10 @@ def init_state() -> None:
         st.session_state.messages = [
             {"role": "assistant", "content": WORLD_DRAFT["opening_blurb"]}
         ]
+    if "last_audio_hash" not in st.session_state:
+        st.session_state.last_audio_hash = ""
+    if "pending_voice_text" not in st.session_state:
+        st.session_state.pending_voice_text = ""
     if "event_log" not in st.session_state:
         st.session_state.event_log = ["Day 1 (Mar 5, 2027): Lara arrived at Kitagawa Mansion — 2 weeks before Nami's Championship Game."]
 
@@ -1275,14 +1359,14 @@ def main() -> None:
         if provider == "Anthropic Claude (Default — Sonnet 5.5)":
             api_key = st.text_input(
                 "Anthropic API Key",
-                value=os.environ.get("ANTHROPIC_API_KEY", ""),
+                value=get_secret("ANTHROPIC_API_KEY"),
                 type="password",
             )
             model_name = st.text_input("Claude Model", value="claude-sonnet-5-5")
         elif provider == "OpenAI-Compatible (OpenRouter / OpenAI / Local)":
             api_key = st.text_input(
                 "API Key (optional for local Ollama)",
-                value=os.environ.get("OPENROUTER_API_KEY", os.environ.get("OPENAI_API_KEY", "")),
+                value=get_secret("OPENROUTER_API_KEY", get_secret("OPENAI_API_KEY")),
                 type="password",
             )
             base_url = st.text_input(
@@ -1293,12 +1377,41 @@ def main() -> None:
         elif provider == "Google Gemini":
             api_key = st.text_input(
                 "Gemini API Key",
-                value=os.environ.get("GEMINI_API_KEY", ""),
+                value=get_secret("GEMINI_API_KEY"),
                 type="password",
             )
             model_name = st.text_input("Model", value="gemini-3.1-pro")
 
         temperature = st.slider("Creativity (Temperature)", 0.2, 1.0, 0.85, 0.05)
+
+        st.divider()
+        st.subheader("🎤 Voice-to-Text")
+        stt_engine = st.selectbox(
+            "Transcription Engine",
+            [
+                "Free Web Speech (No Extra Key)",
+                "OpenAI Whisper (whisper-1)",
+                "Google Gemini Audio (gemini-2.5-flash)",
+            ],
+        )
+        stt_api_key = ""
+        if stt_engine == "OpenAI Whisper (whisper-1)":
+            stt_api_key = st.text_input(
+                "OpenAI API Key (for Whisper)",
+                value=get_secret("OPENAI_API_KEY"),
+                type="password",
+            )
+        elif stt_engine == "Google Gemini Audio (gemini-2.5-flash)":
+            stt_api_key = st.text_input(
+                "Gemini API Key (for Voice)",
+                value=get_secret("GEMINI_API_KEY"),
+                type="password",
+            )
+        auto_send_voice = st.checkbox(
+            "Auto-send voice transcript immediately",
+            value=True,
+            help="Uncheck to review and edit your spoken text before sending.",
+        )
 
         st.divider()
         st.subheader("📍 Scene Location")
@@ -1524,7 +1637,39 @@ def main() -> None:
             with st.chat_message(msg["role"]):
                 st.markdown(msg["content"])
 
-        user_input = st.chat_input(f"What does {st.session_state.player['name']} do or say?")
+        typed_input = st.chat_input(f"What does {st.session_state.player['name']} do or say?")
+        user_input = typed_input
+
+        with st.expander("🎤 Voice Input (Click to Record)", expanded=False):
+            audio_clip = st.audio_input(
+                f"Speak what {st.session_state.player['name']} does or says",
+                key="voice_recorder",
+            )
+            if audio_clip is not None:
+                raw_bytes = audio_clip.getvalue()
+                audio_hash = hashlib.sha256(raw_bytes).hexdigest()
+                if audio_hash != st.session_state.last_audio_hash:
+                    st.session_state.last_audio_hash = audio_hash
+                    with st.spinner("Transcribing voice..."):
+                        transcript, err = transcribe_audio(raw_bytes, stt_engine, stt_api_key)
+                    if err:
+                        st.warning(err)
+                    elif transcript:
+                        if auto_send_voice:
+                            user_input = transcript
+                        else:
+                            st.session_state.pending_voice_text = transcript
+
+            if st.session_state.pending_voice_text:
+                edited_voice = st.text_input(
+                    "Transcribed Voice (edit or send):",
+                    value=st.session_state.pending_voice_text,
+                    key="voice_preview_box",
+                )
+                if st.button("Send Voice Action", type="primary"):
+                    user_input = edited_voice.strip()
+                    st.session_state.pending_voice_text = ""
+
         if user_input:
             st.session_state.messages.append({"role": "user", "content": user_input})
             sys_prompt = build_system_prompt(
