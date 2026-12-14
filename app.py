@@ -37,7 +37,8 @@ import os
 import random
 import re
 from dataclasses import dataclass, field, asdict
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
+from pathlib import Path
 from typing import Dict, List, Tuple
 
 import streamlit as st
@@ -1291,7 +1292,117 @@ def transcribe_audio(
 # 5. SESSION STATE INITIALIZATION
 # ============================================================================
 
+AUTOSAVE_PATH = Path("kitagawa_autosave.json")
+SAVES_DIR = Path("kitagawa_saves")
+
+
+def build_save_dict() -> dict:
+    """Serialize full RPG state so the player can resume right where they left off."""
+    return {
+        "saved_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "world": st.session_state.world,
+        "player": st.session_state.player,
+        "characters": {k: asdict(v) for k, v in st.session_state.characters.items()},
+        "locations": st.session_state.locations,
+        "current_location": st.session_state.current_location,
+        "day_counter": st.session_state.day_counter,
+        "current_date": st.session_state.current_date.isoformat(),
+        "calendar_events": st.session_state.calendar_events,
+        "time_label": st.session_state.time_label,
+        "messages": st.session_state.messages,
+        "event_log": st.session_state.event_log,
+    }
+
+
+def apply_save_dict(data: dict) -> None:
+    """Restore full RPG state from a saved dictionary."""
+    st.session_state.world = data.get("world", copy.deepcopy(WORLD_DRAFT))
+    st.session_state.player = data.get("player", copy.deepcopy(PLAYER_DRAFT))
+    valid_fields = set(CharacterDraft.__dataclass_fields__.keys())
+    st.session_state.characters = {
+        k: CharacterDraft(**{fk: fv for fk, fv in v.items() if fk in valid_fields})
+        for k, v in data.get("characters", {}).items()
+    } or copy.deepcopy(DEFAULT_CHARACTERS)
+    st.session_state.locations = data.get("locations", copy.deepcopy(LOCATIONS_DRAFT))
+    st.session_state.current_location = data.get(
+        "current_location", "Kitagawa Mansion (Main Floor, Exterior & Backyard)"
+    )
+    st.session_state.day_counter = int(data.get("day_counter", 1))
+    st.session_state.current_date = (
+        date.fromisoformat(data["current_date"])
+        if "current_date" in data
+        else DEFAULT_START_DATE
+    )
+    st.session_state.calendar_events = data.get(
+        "calendar_events", copy.deepcopy(DEFAULT_CALENDAR_EVENTS)
+    )
+    st.session_state.time_label = data.get("time_label", WORLD_DRAFT["initial_time_label"])
+    st.session_state.messages = data.get(
+        "messages", [{"role": "assistant", "content": WORLD_DRAFT["opening_blurb"]}]
+    )
+    st.session_state.event_log = data.get("event_log", [])
+    st.session_state.last_saved_at = data.get("saved_at", "")
+    st.session_state.editing_msg_idx = None
+    st.session_state.trigger_regen = False
+
+
+def save_status_to_disk(slot_name: str = "") -> str:
+    """Save current status to autosave file (and optional named slot). Returns timestamp."""
+    payload = build_save_dict()
+    saved_at = payload["saved_at"]
+    try:
+        AUTOSAVE_PATH.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        if slot_name.strip():
+            SAVES_DIR.mkdir(parents=True, exist_ok=True)
+            safe_slug = re.sub(r"[^a-zA-Z0-9 _-]+", "", slot_name.strip()).strip().replace(" ", "_")
+            if safe_slug:
+                (SAVES_DIR / f"{safe_slug}.json").write_text(
+                    json.dumps(payload, indent=2), encoding="utf-8"
+                )
+        st.session_state.last_saved_at = saved_at
+    except Exception:
+        pass
+    return saved_at
+
+
+def list_save_slots() -> List[str]:
+    if not SAVES_DIR.exists():
+        return []
+    return sorted([p.stem.replace("_", " ") for p in SAVES_DIR.glob("*.json")])
+
+
+def load_save_slot(slot_label: str) -> bool:
+    slug = slot_label.replace(" ", "_")
+    target = SAVES_DIR / f"{slug}.json"
+    if not target.exists():
+        return False
+    data = json.loads(target.read_text(encoding="utf-8"))
+    apply_save_dict(data)
+    save_status_to_disk()
+    return True
+
+
+def delete_save_slot(slot_label: str) -> None:
+    slug = slot_label.replace(" ", "_")
+    target = SAVES_DIR / f"{slug}.json"
+    if target.exists():
+        target.unlink()
+
+
 def init_state() -> None:
+    if "state_initialized" not in st.session_state:
+        st.session_state.state_initialized = True
+        st.session_state.resumed_from_save = False
+        st.session_state.last_saved_at = ""
+        st.session_state.last_loaded_save_hash = ""
+        if AUTOSAVE_PATH.exists():
+            try:
+                saved_data = json.loads(AUTOSAVE_PATH.read_text(encoding="utf-8"))
+                apply_save_dict(saved_data)
+                st.session_state.resumed_from_save = True
+            except Exception:
+                pass
+
     if "world" not in st.session_state:
         st.session_state.world = copy.deepcopy(WORLD_DRAFT)
     if "player" not in st.session_state:
@@ -1326,6 +1437,10 @@ def init_state() -> None:
         st.session_state.editing_msg_idx = None
     if "trigger_regen" not in st.session_state:
         st.session_state.trigger_regen = False
+    if "last_saved_at" not in st.session_state:
+        st.session_state.last_saved_at = ""
+    if "last_loaded_save_hash" not in st.session_state:
+        st.session_state.last_loaded_save_hash = ""
     if "event_log" not in st.session_state:
         st.session_state.event_log = ["Day 1 (Mar 5, 2027): Lara arrived at Kitagawa Mansion — 2 weeks before Nami's Championship Game."]
 
@@ -1548,62 +1663,86 @@ def main() -> None:
                 )
                 reply, _, _ = parse_and_apply_weight_hints(reply, st.session_state.characters)
             st.session_state.messages.append({"role": "assistant", "content": reply})
+            save_status_to_disk()
             st.rerun()
 
         st.divider()
-        st.subheader("💾 Save / Reset")
-        save_payload = json.dumps(
-            {
-                "world": st.session_state.world,
-                "player": st.session_state.player,
-                "characters": {k: asdict(v) for k, v in st.session_state.characters.items()},
-                "locations": st.session_state.locations,
-                "current_location": st.session_state.current_location,
-                "day_counter": st.session_state.day_counter,
-                "current_date": st.session_state.current_date.isoformat(),
-                "calendar_events": st.session_state.calendar_events,
-                "time_label": st.session_state.time_label,
-                "messages": st.session_state.messages,
-                "event_log": st.session_state.event_log,
-            },
-            indent=2,
-        )
+        st.subheader("💾 Save & Resume Status")
+        if st.session_state.last_saved_at:
+            status_prefix = "Resumed · " if st.session_state.get("resumed_from_save") else ""
+            st.caption(f"✅ {status_prefix}Last saved: {st.session_state.last_saved_at}")
+        else:
+            st.caption("Auto-saves locally after every turn so you can pick up where you left off.")
+
+        if st.button("💾 Save Current Status", use_container_width=True, type="primary"):
+            ts = save_status_to_disk()
+            st.success(f"Status saved ({ts})!")
+
+        with st.expander("🗂️ Named Save Slots", expanded=False):
+            slot_name = st.text_input(
+                "Save Slot Name",
+                placeholder="e.g., Before Championship Game",
+                key="new_slot_name",
+            )
+            if st.button("Save to Slot", use_container_width=True) and slot_name.strip():
+                ts = save_status_to_disk(slot_name=slot_name.strip())
+                st.success(f"Saved slot '{slot_name.strip()}' ({ts})")
+                st.rerun()
+
+            slots = list_save_slots()
+            if slots:
+                chosen_slot = st.selectbox("Saved Slots", slots, key="chosen_save_slot")
+                sl1, sl2 = st.columns(2)
+                with sl1:
+                    if st.button("Load Slot", use_container_width=True):
+                        if load_save_slot(chosen_slot):
+                            st.success(f"Loaded '{chosen_slot}'!")
+                            st.rerun()
+                with sl2:
+                    if st.button("Delete Slot", use_container_width=True):
+                        delete_save_slot(chosen_slot)
+                        st.rerun()
+            else:
+                st.caption("No named slots yet.")
+
+        save_payload = json.dumps(build_save_dict(), indent=2)
         st.download_button(
-            "Download Save JSON",
+            "⬇️ Download Backup JSON",
             data=save_payload,
-            file_name="kitagawa_rpg_save.json",
+            file_name=f"kitagawa_day{st.session_state.day_counter}_save.json",
             mime="application/json",
             use_container_width=True,
+            help="Portable backup file — recommended if playing on Streamlit Cloud.",
         )
-        uploaded = st.file_uploader("Load Save JSON", type=["json"])
+        uploaded = st.file_uploader("⬆️ Load Backup JSON", type=["json"])
         if uploaded is not None:
-            data = json.load(uploaded)
-            st.session_state.world = data["world"]
-            st.session_state.player = data.get("player", copy.deepcopy(PLAYER_DRAFT))
-            st.session_state.characters = {
-                k: CharacterDraft(**v) for k, v in data["characters"].items()
-            }
-            st.session_state.locations = data.get("locations", copy.deepcopy(LOCATIONS_DRAFT))
-            st.session_state.current_location = data.get(
-                "current_location", "Kitagawa Mansion (Main Floor, Exterior & Backyard)"
-            )
-            st.session_state.day_counter = data["day_counter"]
-            st.session_state.current_date = (
-                date.fromisoformat(data["current_date"])
-                if "current_date" in data
-                else DEFAULT_START_DATE
-            )
-            st.session_state.calendar_events = data.get(
-                "calendar_events", copy.deepcopy(DEFAULT_CALENDAR_EVENTS)
-            )
-            st.session_state.time_label = data["time_label"]
-            st.session_state.messages = data["messages"]
-            st.session_state.event_log = data.get("event_log", [])
-            st.success("Save loaded!")
-            st.rerun()
+            raw_save = uploaded.getvalue()
+            save_hash = hashlib.sha256(raw_save).hexdigest()
+            if save_hash != st.session_state.last_loaded_save_hash:
+                try:
+                    data = json.loads(raw_save.decode("utf-8"))
+                    apply_save_dict(data)
+                    st.session_state.last_loaded_save_hash = save_hash
+                    save_status_to_disk()
+                    st.success("Backup save loaded!")
+                    st.rerun()
+                except Exception as exc:
+                    st.error(f"Could not read save file: {exc}")
 
         if st.button("Reset Playthrough", use_container_width=True):
-            for key in ["world", "player", "characters", "locations", "current_location", "day_counter", "current_date", "calendar_events", "time_label", "messages", "event_log", "editing_msg_idx", "trigger_regen", "pending_voice_text", "voice_preview_box", "last_audio_hash"]:
+            try:
+                if AUTOSAVE_PATH.exists():
+                    AUTOSAVE_PATH.unlink()
+            except Exception:
+                pass
+            for key in [
+                "state_initialized", "resumed_from_save", "world", "player", "characters",
+                "locations", "current_location", "day_counter", "current_date",
+                "calendar_events", "time_label", "messages", "event_log",
+                "editing_msg_idx", "trigger_regen", "pending_voice_text",
+                "voice_preview_box", "clear_voice_box", "last_audio_hash",
+                "last_saved_at", "last_loaded_save_hash",
+            ]:
                 st.session_state.pop(key, None)
             st.rerun()
 
@@ -1667,6 +1806,7 @@ def main() -> None:
                             if st.button("💾 Save Edit", key=f"save_edit_{idx}", use_container_width=True):
                                 st.session_state.messages[idx]["content"] = edited_msg.strip()
                                 st.session_state.editing_msg_idx = None
+                                save_status_to_disk()
                                 st.rerun()
                         with ec2:
                             if st.button(
@@ -1690,6 +1830,7 @@ def main() -> None:
                             if st.button("💾 Save Edit", key=f"save_edit_{idx}", type="primary", use_container_width=True):
                                 st.session_state.messages[idx]["content"] = edited_msg.strip()
                                 st.session_state.editing_msg_idx = None
+                                save_status_to_disk()
                                 st.rerun()
                         with ec2:
                             if st.button("Cancel", key=f"cancel_edit_{idx}", use_container_width=True):
@@ -1787,6 +1928,7 @@ def main() -> None:
                         st.session_state.event_log.append(m)
                     cleaned_reply += "\n\n*✨ " + " | ".join(milestones) + "*"
             st.session_state.messages.append({"role": "assistant", "content": cleaned_reply})
+            save_status_to_disk()
             st.rerun()
 
     # ---------------- TAB 2: WEIGHT & PHYSICAL TRACKER ----------------
@@ -1963,6 +2105,7 @@ def main() -> None:
             st.session_state.event_log.append(
                 f"Calendar advanced +{advance_days}d to {st.session_state.current_date.strftime('%b %d, %Y')}."
             )
+            save_status_to_disk()
             st.rerun()
 
         st.markdown("#### Upcoming Events (Chronological from Current Date)")
