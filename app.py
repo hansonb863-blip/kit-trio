@@ -1307,6 +1307,14 @@ def init_state() -> None:
         st.session_state.last_audio_hash = ""
     if "pending_voice_text" not in st.session_state:
         st.session_state.pending_voice_text = ""
+    if "voice_preview_box" not in st.session_state:
+        st.session_state.voice_preview_box = ""
+    if "clear_voice_box" not in st.session_state:
+        st.session_state.clear_voice_box = False
+    if "editing_msg_idx" not in st.session_state:
+        st.session_state.editing_msg_idx = None
+    if "trigger_regen" not in st.session_state:
+        st.session_state.trigger_regen = False
     if "event_log" not in st.session_state:
         st.session_state.event_log = ["Day 1 (Mar 5, 2027): Lara arrived at Kitagawa Mansion — 2 weeks before Nami's Championship Game."]
 
@@ -1408,9 +1416,9 @@ def main() -> None:
                 type="password",
             )
         auto_send_voice = st.checkbox(
-            "Auto-send voice transcript immediately",
-            value=True,
-            help="Uncheck to review and edit your spoken text before sending.",
+            "Skip review and auto-send voice immediately",
+            value=False,
+            help="Off by default so you can read and edit any misheard words before submitting.",
         )
 
         st.divider()
@@ -1584,7 +1592,7 @@ def main() -> None:
             st.rerun()
 
         if st.button("Reset Playthrough", use_container_width=True):
-            for key in ["world", "player", "characters", "locations", "current_location", "day_counter", "current_date", "calendar_events", "time_label", "messages", "event_log"]:
+            for key in ["world", "player", "characters", "locations", "current_location", "day_counter", "current_date", "calendar_events", "time_label", "messages", "event_log", "editing_msg_idx", "trigger_regen", "pending_voice_text", "voice_preview_box", "last_audio_hash"]:
                 st.session_state.pop(key, None)
             st.rerun()
 
@@ -1633,14 +1641,67 @@ def main() -> None:
 
     # ---------------- TAB 1: STORY & PLAY ----------------
     with tab_play:
-        for msg in st.session_state.messages:
+        for idx, msg in enumerate(st.session_state.messages):
             with st.chat_message(msg["role"]):
-                st.markdown(msg["content"])
+                if st.session_state.editing_msg_idx == idx:
+                    edited_msg = st.text_area(
+                        "Edit message text:",
+                        value=msg["content"],
+                        height=140,
+                        key=f"edit_msg_area_{idx}",
+                    )
+                    if msg["role"] == "user":
+                        ec1, ec2, ec3 = st.columns([1, 1.5, 1])
+                        with ec1:
+                            if st.button("💾 Save Edit", key=f"save_edit_{idx}", use_container_width=True):
+                                st.session_state.messages[idx]["content"] = edited_msg.strip()
+                                st.session_state.editing_msg_idx = None
+                                st.rerun()
+                        with ec2:
+                            if st.button(
+                                "🔄 Save & Regenerate",
+                                key=f"regen_edit_{idx}",
+                                type="primary",
+                                use_container_width=True,
+                            ):
+                                st.session_state.messages[idx]["content"] = edited_msg.strip()
+                                st.session_state.messages = st.session_state.messages[: idx + 1]
+                                st.session_state.editing_msg_idx = None
+                                st.session_state.trigger_regen = True
+                                st.rerun()
+                        with ec3:
+                            if st.button("Cancel", key=f"cancel_edit_{idx}", use_container_width=True):
+                                st.session_state.editing_msg_idx = None
+                                st.rerun()
+                    else:
+                        ec1, ec2 = st.columns([1, 1])
+                        with ec1:
+                            if st.button("💾 Save Edit", key=f"save_edit_{idx}", type="primary", use_container_width=True):
+                                st.session_state.messages[idx]["content"] = edited_msg.strip()
+                                st.session_state.editing_msg_idx = None
+                                st.rerun()
+                        with ec2:
+                            if st.button("Cancel", key=f"cancel_edit_{idx}", use_container_width=True):
+                                st.session_state.editing_msg_idx = None
+                                st.rerun()
+                else:
+                    st.markdown(msg["content"])
+                    if st.button("✏️ Edit", key=f"start_edit_{idx}"):
+                        st.session_state.editing_msg_idx = idx
+                        st.rerun()
 
         typed_input = st.chat_input(f"What does {st.session_state.player['name']} do or say?")
         user_input = typed_input
 
-        with st.expander("🎤 Voice Input (Click to Record)", expanded=False):
+        if st.session_state.clear_voice_box:
+            st.session_state.pending_voice_text = ""
+            st.session_state.voice_preview_box = ""
+            st.session_state.clear_voice_box = False
+
+        with st.expander(
+            "🎤 Voice Input (Record → Review & Edit → Submit)",
+            expanded=bool(st.session_state.pending_voice_text),
+        ):
             audio_clip = st.audio_input(
                 f"Speak what {st.session_state.player['name']} does or says",
                 key="voice_recorder",
@@ -1659,19 +1720,34 @@ def main() -> None:
                             user_input = transcript
                         else:
                             st.session_state.pending_voice_text = transcript
+                            st.session_state.voice_preview_box = transcript
 
-            if st.session_state.pending_voice_text:
-                edited_voice = st.text_input(
-                    "Transcribed Voice (edit or send):",
-                    value=st.session_state.pending_voice_text,
+            if st.session_state.pending_voice_text or st.session_state.voice_preview_box:
+                edited_voice = st.text_area(
+                    "Review & edit your transcribed text before submitting:",
                     key="voice_preview_box",
+                    height=100,
                 )
-                if st.button("Send Voice Action", type="primary"):
-                    user_input = edited_voice.strip()
-                    st.session_state.pending_voice_text = ""
+                vc1, vc2 = st.columns([2, 1])
+                with vc1:
+                    if st.button("✅ Submit Voice Action", type="primary", use_container_width=True):
+                        if edited_voice.strip():
+                            user_input = edited_voice.strip()
+                        st.session_state.clear_voice_box = True
+                with vc2:
+                    if st.button("🗑️ Clear", use_container_width=True):
+                        st.session_state.clear_voice_box = True
+                        st.rerun()
 
+        should_generate = False
         if user_input:
             st.session_state.messages.append({"role": "user", "content": user_input})
+            should_generate = True
+        elif st.session_state.trigger_regen:
+            st.session_state.trigger_regen = False
+            should_generate = True
+
+        if should_generate:
             sys_prompt = build_system_prompt(
                 st.session_state.world,
                 st.session_state.player,
