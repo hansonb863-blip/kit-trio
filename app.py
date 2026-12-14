@@ -1184,8 +1184,10 @@ def call_llm(
 
     if provider == "Google Gemini":
         try:
-            from google import genai
-            from google.genai import types
+            import importlib
+
+            genai = importlib.import_module("google.genai")
+            types = importlib.import_module("google.genai.types")
         except ImportError:
             return "⚠️ Missing package. Run `pip install google-genai` in your VS Code terminal."
 
@@ -1267,7 +1269,7 @@ def transcribe_audio(
             return "", "Enter a Gemini API key (or set GEMINI_API_KEY) for Gemini Audio."
         try:
             from google import genai
-            from google.genai import types
+            from google.genai import types  # type: ignore[reportMissingImports]
         except ImportError:
             return "", "Missing package. Run `pip install google-genai`."
         try:
