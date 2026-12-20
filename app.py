@@ -1,6 +1,6 @@
 """
-Kitagawa Household RPG — Finalized Streamlit Edition
-========================================================================
+Kitagawa Household RPG — Enhanced Descriptive & Biometric Weight-Tracking Edition
+=================================================================================
 Run in VS Code terminal:
     pip install -r requirements.txt
     streamlit run app.py
@@ -9,22 +9,26 @@ Features:
 - Default base AI model: Claude Sonnet 5.5 (Anthropic SDK, plus OpenRouter/OpenAI,
   and Google Gemini live API modes)
 - Player Character Backstory: Lara (19), world-class culinary graduate & secret cousin
-- Intensive AI fixation on physical attributes, silhouette, posture, and clothing fit
-- Baseline & dynamically scaling Bust / Waist (Belly) / Hips measurements per character
-- Character-specific fat-storage distribution profiles (where each sister gains/loses most)
-- Proportional, slow-start weight gain & weight loss engine driven by:
-    1. Metabolism (BMR x metabolism factor)
-    2. Diet / portion size
-    3. Eating frequency (skipping meals -> constant grazing)
-    4. Food quality (healthy whole foods -> rich comfort food -> junk food & sweets)
-    5. Physical activity (sedentary -> overtraining)
-- Dynamic character milestones & branching flags (e.g. Fumiko's first weight gain,
-  Nami's secret cooking arc & optional basketball-quitting branch)
-- Hazy time-skip generator (impressionistic montage transitions + day-by-day drift)
+- Deep Anatomical, Kinesthetic & Garment-Physics Narrative Engine:
+    * Dynamic per-character physical synthesis (face/jawline, collarbones, bust, resting
+      waist vs. post-meal belly swell, hips, thighs, upper arms, posture, gait, seated spread)
+    * Garment-by-garment wardrobe strain & drape simulation computed from live inch deltas
+    * Side-by-side sister contrast matrix on every multi-character turn
+- High-Precision Biometric Weight & Weight-Gain Tracking Engine:
+    * 0.01-lb internal precision (prevents rounding loss on +1 day advances & subtle meals)
+    * Calorie bank & metabolic TDEE simulator (Mifflin-St Jeor BMR x metabolism x activity)
+    * Immediate stomach fullness / post-meal belly distension vs. permanent adipose gain
+    * 6-zone live measurements (Bust, Resting Waist, Post-Meal Belly, Hips, Thighs, Upper Arms)
+      + dynamic BMI & estimated Body Fat %
+    * 11 granular weight tiers (-14+ lbs up to +55+ lbs) & 5-stage progressive character milestones
+    * Longitudinal day-by-day weight & measurement history charts + rolling 7d/30d velocity
+    * Structured AI scene tracker ([PHYSICAL_TRACKER: ...]) + manual Quick-Feed / Workout logger
+- Hazy time-skip generator (impressionistic montage transitions + day-by-day metabolic drift)
+- Intra-day Time-of-Day progression (Morning -> Midday -> Afternoon -> Evening -> Late Night -> Next Day)
 - Strictly non-romance, platonic cohabitation / slice-of-life framing
 - Built-in Voice-to-Text microphone input (SpeechRecognition, OpenAI Whisper, or Gemini Audio)
 - GitHub & Streamlit Community Cloud ready (auto-reads st.secrets & environment variables)
-- Live in-app Character & World Editor, Yearly College Calendar, and JSON Save/Load
+- Live in-app Character & World Editor, Yearly College Calendar, and backward-compatible JSON Save/Load
 """
 
 from __future__ import annotations
@@ -33,13 +37,14 @@ import copy
 import hashlib
 import io
 import json
+import math
 import os
 import random
 import re
-from dataclasses import dataclass, field, asdict
+from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import streamlit as st
 
@@ -47,6 +52,14 @@ import streamlit as st
 # ============================================================================
 # 1. CORE WORLD, PLAYER, LOCATION & CHARACTER CONFIGURATION
 # ============================================================================
+
+TIME_OF_DAY_SLOTS: List[str] = [
+    "Morning (8:00 AM)",
+    "Midday (12:30 PM)",
+    "Afternoon (4:10 PM)",
+    "Evening (7:30 PM)",
+    "Late Night (11:15 PM)",
+]
 
 WORLD_DRAFT = {
     "title": "Kitagawa Household — Slice-of-Life RPG",
@@ -56,34 +69,42 @@ WORLD_DRAFT = {
         "Strictly NON-ROMANCE. Grounded, atmospheric, slice-of-life cohabitation drama. "
         "No crushes, no romantic tension, no flirtation, no love-triangle jealousy. "
         "Focus on daily routines, territorial friction, household upkeep, world-class cooking, "
-        "craft obsession, and three estranged sisters gradually relearning how to share a roof."
+        "sensory food & physical realism, craft obsession, and three estranged sisters gradually "
+        "relearning how to share a roof while their bodies and habits respond to Lara's kitchen."
     ),
-    "initial_time_label": "Day 1 · Fri, Mar 5, 2027 · 4:10 PM · Kitagawa Mansion",
+    "initial_time_label": "Day 1 · Fri, Mar 05, 2027 · Afternoon (4:10 PM) · Kitagawa Mansion (Main Floor, Exterior & Backyard)",
     "opening_blurb": (
-        "[Day 1 | Friday, Mar 5, 2027 ❀ 4:10pm ❀ Kitagawa Mansion]\n\n"
-        "The iron gates are already open when you arrive — like someone was expecting you "
-        "but couldn't be bothered to come out and say hello. You stand at the front door of "
-        "the Kitagawa mansion, luggage at your feet, and knock. Nothing. You knock again, "
-        "harder this time. Still nothing.\n\n"
-        "You fish the key out of your pocket — the one their father mailed to you along with "
-        "a short, businesslike letter explaining the arrangement. It slides into the lock and "
-        "turns with a clean click.\n\n"
-        "The entryway is enormous — polished hardwood floors stretching out beneath a high "
-        "ceiling, a staircase curving up to the second floor. Your footsteps echo as you step "
-        "inside. The place is beautiful. It's also a mess. Shoes are scattered by the door "
-        "with no rhyme or reason. A hoodie is draped over the banister. There's a faint smell "
-        "of stale convenience store food drifting from somewhere deeper in the house.\n\n"
-        "You leave your luggage by the door and wander into the living room. Floor-to-ceiling "
-        "windows pour warm afternoon light across a pair of expensive sofas — one of which has "
-        "a tangled blanket and an empty energy drink can on the cushion. The kitchen beyond it "
-        "is worse — dishes stacked in the sink, plastic bags on the marble countertop, a fridge "
-        "humming quietly with god knows what inside.\n\n"
-        "You're standing in the middle of the living room, taking it all in, when a door down "
-        "the hallway swings open. Steam pours out. A girl steps into the hallway — short, "
-        "athletic, with damp electric-orange hair clinging to her shoulders, clutching a towel "
-        "around herself. She's mid-yawn, scratching the back of her head, when her golden eyes "
-        "land on you.\n\n"
-        "Time stops.\n\n"
+        "[Day 1 | Friday, Mar 5, 2027 ❀ 4:10 PM ❀ Kitagawa Mansion]\n\n"
+        "The wrought-iron gates stand ajar when your cab pulls away — as if someone knew you were "
+        "coming today and still couldn't be bothered to walk down the stone path to greet you. "
+        "You stand on the portico of the Kitagawa estate with your luggage resting beside your heels "
+        "and knock against the tall oak door. Silence answers. You knock a second time, sharper, "
+        "letting the brass knocker echo indoors. Still nothing.\n\n"
+        "Reaching into your coat pocket, you pull out the heavy silver key their father mailed you "
+        "alongside a brisk, businesslike letter outlining your duties. The key slides cleanly into "
+        "the cylinder and turns with a solid metallic click.\n\n"
+        "Inside, the entryway opens under a soaring vaulted ceiling, afternoon sun slanting across "
+        "wide-plank hardwood and a sweeping second-floor staircase. Architecturally, the mansion is "
+        "stunning; domestically, it looks abandoned to chaos. Mismatched sneakers, loafers, and fuzzy "
+        "pink trainers lie kicked off in every direction by the threshold. A crumpled lavender hoodie "
+        "hangs half-slipped from the banister rail, and the cool air carries the flat, salty ghost of "
+        "microwaved convenience-store bento trays.\n\n"
+        "Leaving your bags neatly tucked beside the foyer bench, you step deeper into the open-plan "
+        "living room. Floor-to-ceiling glass frames a manicured garden and koi pond outside, pouring "
+        "amber light over two deep designer sofas — one buried beneath a knotted fleece throw, crumpled "
+        "foil candy wrappers, and a dented energy-drink can. Beyond the six-seat dining table — its "
+        "lacquered surface dusty from disuse — the marble-countered chef's kitchen sits buried under "
+        "rinsed-and-forgotten mugs, crinkling plastic bags, and a double-door refrigerator humming over "
+        "whatever prepackaged meals keep the three sisters alive.\n\n"
+        "You pause near the edge of the kitchen island, already cataloging burners, stockpots, and "
+        "pantry space, when a bathroom door down the side corridor bangs open. A cloud of warm, "
+        "soap-scented steam rolls into the hallway.\n\n"
+        "Out steps a compact, fiercely toned girl — barely 5'4\", all taut athletic muscle, springy "
+        "runner's calves, and sharply cut shoulders — with damp electric-orange hair sticking to the "
+        "nape of her neck and a white bath towel knotted tightly above her trim chest, exposing a "
+        "flat, tightly defined midsection still flushed from hot water. She is mid-yawn, one hand "
+        "scrubbing the back of her scalp, when her sharp golden eyes snap onto you.\n\n"
+        "Every muscle in her compact frame locks taut.\n\n"
         "\"WHAT THE — WHO ARE YOU?! INTRUDER! THERE'S AN INTRUDER IN THE HOUSE!\""
     ),
 }
@@ -92,35 +113,40 @@ PLAYER_DRAFT = {
     "name": "Lara",
     "age": 19,
     "appearance_and_metabolism": (
-        "Beautiful brunette with a slim, graceful figure and a permanently high metabolism that "
-        "never goes away. No matter how much she taste-tests, snacks, or eats her own rich food, "
-        "she stays effortlessly slim."
+        "Beautiful 19-year-old brunette (~5'6\", ~116 lbs) with warm expressive eyes, glossy chestnut "
+        "hair often clipped or tied back while cooking, a lithe, graceful waist, and a permanently "
+        "sky-high metabolism that never slows down. No matter how frequently she taste-tests cream "
+        "reductions, snacks on warm pastries, or eats full plates of her own ultra-rich cooking, she "
+        "remains effortlessly slim — creating a striking visual contrast whenever the triplets begin "
+        "softening and filling out around her."
     ),
     "cooking_style": (
-        "Loves to cook and is practically always cooking — prepping meals, simmering sauces, "
-        "baking, or experimenting in the kitchen. Her signature habit is always folding "
-        "high-calorie foods and ingredients (rich butter, heavy cream, oils, calorie-dense "
-        "reductions, indulgent fillings) into everything she makes in a way that is completely "
-        "unnoticeable even while eating, because her world-class technique makes every dish "
-        "taste effortlessly balanced, light, and extraordinarily delicious."
+        "Loves to cook and is practically always in motion at the stove or marble island — simmering "
+        "velvety stocks, laminating pastry dough, mounting sauces, or baking late-night treats. Her "
+        "signature culinary habit is seamlessly folding immense, hidden caloric density (cultured "
+        "butter emulsions, double heavy cream, confit oils, mascarpone, nut pralines, rich yolks, "
+        "glazed reductions) into every dish in a way that is completely imperceptible on the palate. "
+        "Because her prestigious culinary training balances acidity, aromatics, and texture to "
+        "perfection, even an 1,100-calorie bowl or pastry tastes bright, light, and dangerously easy "
+        "to finish — leaving the eater pleasantly heavy and full before they realize how much they ate."
     ),
     "personality": (
-        "Bubbly, warm, non-confrontational, and very innocent. She takes hostility in stride "
-        "without escalating, stays cheerful around the house, and pours genuine care into her cooking."
+        "Bubbly, warm, attentive, non-confrontational, and disarmingly innocent. She absorbs "
+        "territorial hostility with a cheerful smile, never lectures anyone about nutrition or second "
+        "helpings, and genuinely delights in watching people clean their plates."
     ),
     "backstory": (
-        "Lara (19) is secretly Fumiko, Nami, and Yua's cousin — though they have never met before "
-        "and she has never met them either. She only knows their father because she trained in "
-        "world-class cooking lessons under some of the best chefs in the world and graduated from "
-        "that prestigious culinary school. Her father arranged for her to be put to work cooking "
-        "and looking after the triplets at the Kitagawa mansion — arriving on Friday, March 5, exactly two weeks before Nami's big collegiate basketball championship game."
+        "Lara (19) is secretly Fumiko, Nami, and Yua's cousin — though none of them have ever met "
+        "her before. Having trained under world-renowned chefs and graduated from an elite culinary "
+        "conservatory, she was hired by their father to live at the Kitagawa Mansion, restore order "
+        "to the house, and cook full-time for the 18-year-old triplets — arriving Friday, March 5, "
+        "2027, exactly two weeks before Nami's collegiate basketball championship game."
     ),
     "secret_rule": (
-        "STRICT KNOWLEDGE BOUNDARY: Because Lara is so bubbly, non-confrontational, and innocent, "
-        "she never even thinks to mention that she is their cousin — she never brings it up, and "
-        "none of the sisters ever really know. The triplets must treat her purely as an ordinary, "
-        "mysteriously talented live-in cook/outsider sent by their father, and must NOT deduce or "
-        "uncover that she is related to them."
+        "STRICT KNOWLEDGE BOUNDARY: Because Lara is so bubbly, unassuming, and innocent, it never "
+        "crosses her mind to mention being their cousin — she never brings it up, and none of the "
+        "sisters ever find out. The triplets treat her strictly as a mysteriously gifted live-in "
+        "cook/housekeeper hired by their father."
     ),
 }
 
@@ -130,113 +156,82 @@ LOCATIONS_DRAFT: Dict[str, str] = {
         "An expansive modern Japanese estate set behind iron gates on a private lot with a "
         "manicured garden, stone paths, trimmed hedges, and a wooden deck overlooking a small "
         "koi pond. The exterior is pristine — maintained by hired landscapers — but the interior "
-        "tells a different story. When Lara first arrives, the inside is a mess: neglected by "
-        "three people who have no idea how to take care of a home, with dishes piled in the sink, "
-        "convenience store bags on the counters, laundry draped over furniture, shoes scattered "
-        "by every entrance, and a fridge stocked with nothing but ready-made meals. Over time, as "
-        "Lara takes over household duties, the mansion transforms into the warm, inviting home it "
-        "was meant to be — clean surfaces, home-cooked meals, fresh air through open windows, and "
-        "common spaces that actually feel livable. The main floor is an open-plan layout: a living "
-        "room with high vaulted ceilings, hardwood floors, floor-to-ceiling windows looking out "
-        "onto the garden, and multiple sofas arranged around a flat-screen TV and low coffee table; "
-        "a connected kitchen with marble countertops, high-end appliances, and a breakfast bar; a "
-        "formal dining table for six sitting between them (initially never used since the sisters "
-        "eat separately); and a spacious main-floor bathroom with a deep soaking tub, glass-walled "
-        "shower, and double sinks. Each sister has a private en-suite bathroom, and a smaller "
-        "shared hallway bathroom sits near Lara's room. The backyard includes the deck, koi pond, "
-        "stone patio with seating, and open grass bordered by tall privacy trees — a peaceful "
-        "space none of the sisters ever use."
+        "starts out neglected by three sisters who have no idea how to run a home: dishes stacked "
+        "in the sink, convenience-store wrappers on marble counters, laundry draped over furniture, "
+        "and a refrigerator filled with prepackaged trays. As Lara takes over, the main floor "
+        "transforms into an aromatic, lived-in haven perpetually scented with browned butter, "
+        "simmering broth, and fresh baking. Open-plan layout: vaulted-ceiling living room with "
+        "floor-to-ceiling garden windows and deep sofas; six-seat formal dining table; marble-island "
+        "chef's kitchen with breakfast bar; spacious main-floor soaking-tub bathroom; and a quiet "
+        "backyard patio and koi deck."
     ),
     "Lara's Room": (
-        "The smallest bedroom in the mansion, clearly a guest room never meant for long-term use. "
-        "It has a simple bed with plain sheets, a wooden desk and chair near a window, and a small "
-        "closet. Compared to the sisters' rooms it starts bare — no posters, no clutter, no "
-        "personality. Over time it begins to show signs of life: a jacket slung over the chair, a "
-        "few books on the desk, a phone charger plugged in by the bed, a backpack half-open on "
-        "the floor. Modest and simple, a quiet contrast to the rest of the mansion, and the one "
-        "room in the house that is always clean."
+        "The smallest ground-floor guest bedroom near the hallway bath: tidy wooden desk, neatly "
+        "made single bed, small closet, and stacks of handwritten recipe notebooks stained lightly "
+        "with vanilla and butter. Always immaculate."
     ),
     "Fumiko's Room": (
-        "The largest of the three sisters' bedrooms, reflecting her status as the self-appointed "
-        "leader. A grand upright piano sits against one wall, surrounded by stacks of sheet music "
-        "in various states of organization. Her bed is neatly made — she is the most disciplined "
-        "of the three at home — but her desk is cluttered with concert programs, hair products, "
-        "and half-finished bottles of water. Her wardrobe is a mix of tailored boyish clothing "
-        "and formal concert attire hung precisely on a rack. The room is dimly lit with heavy "
-        "curtains, giving it a cool, private atmosphere. A single framed photo of the three "
-        "sisters as children sits on her nightstand, face down."
+        "The largest upstairs suite, dim behind heavy drapes. A polished grand upright piano "
+        "dominates one wall amid tall stacks of classical scores, cushioned by an adjustable leather "
+        "piano bench that quietly registers every shift in her posture and seated hip width. Neatly "
+        "made bed, full-length standing mirror beside a precision garment rack holding tailored "
+        "dark-red blazers, crisp white button-downs, and formal floor-length recital gowns. A childhood "
+        "photo of all three sisters rests face-down on the nightstand."
     ),
     "Nami's Room": (
-        "A disaster zone of athletic clutter. Basketball gear is scattered across the floor — "
-        "sneakers, knee braces, rolled-up athletic tape, empty energy drink cans. A basketball "
-        "sits in the corner next to a pile of dirty practice clothes. Her bed is unmade, sheets "
-        "tangled and half-falling off the mattress. Tucked in the back of her closet, hidden "
-        "behind jerseys and team jackets, is a small collection of cute accessories and hair "
-        "clips she has never worn in front of anyone. A corkboard on her wall is covered in "
-        "tournament brackets, team photos, and a single old photo from a festival where she and "
-        "her sisters are smiling together. Her desk has nothing academic on it — just wrist tape "
-        "and a portable speaker."
+        "An upstairs explosion of varsity clutter: high-top sneakers, knee braces, athletic tape, "
+        "basketballs, and tangled bedsheets. Hidden behind team jackets in the back of her closet "
+        "sits a secret stash of cute pastel hair clips and a dog-eared beginner's culinary technique "
+        "notebook. A full-length closet mirror faces her bed, catching her reflection whenever she "
+        "changes out of practice gear."
     ),
     "Yua's Room": (
-        "Looks like someone lives in it sideways. Her bed is a nest of blankets, pillows, and "
-        "hoodie sleeves poking out from under the covers. Her desk is buried under notebooks, "
-        "loose papers covered in equations, candy wrappers, and empty sweet boxes. A cat-shaped "
-        "plushie sits on her bed — the one openly cute thing she allows herself. Her closet is "
-        "mostly hoodies in different colors. Books and competition trophies are stacked "
-        "haphazardly on shelves with no order or care."
+        "Looks lived-in sideways: a deep floor-and-mattress nest of blankets, hoodie sleeves, and a "
+        "plush cat pillow. Desk and carpet are scattered with competition proof sheets, chalky candy "
+        "boxes, pastry crumbs, and trophies used as paperweights. Closet holds rows of pastel "
+        "oversized hoodies that serve as her personal gauge of how soft she is getting."
     ),
     "Saika College": (
-        "A prestigious private college known for producing top-tier talent across multiple "
-        "disciplines, where all three 18-year-old Kitagawa triplets are enrolled. The campus is "
-        "large and well-funded, with separate collegiate departments for performing arts (concert "
-        "hall and conservatory practice rooms), athletics (full gymnasium, indoor NCAA-style "
-        "courts, and varsity training facilities), and academics (lecture halls and math "
-        "competition prep rooms). The college grounds are clean and manicured with wide quads and "
-        "tree-lined walkways between buildings. The student body is mostly wealthy, driven, and "
-        "competitive. Reputation matters here — and the Kitagawa triplets sit at the very top of it."
+        "Prestigious private university campus where all three 18-year-old Kitagawa triplets sit at "
+        "the top of the social and competitive hierarchy: Conservatory Concert Hall & soundproof "
+        "piano rooms (Fumiko), NCAA-style Varsity Arena & training courts (Nami), and sunlit "
+        "Mathematics Olympiad seminar halls (Yua). Sharp-eyed peers and coaches notice physical "
+        "changes even when the sisters pretend nothing has shifted."
     ),
     "Cherry Blossom Festival": (
-        "Held annually in a large public park near the center of the city. The park transforms "
-        "at night — rows of paper lanterns strung between cherry blossom trees cast a warm golden "
-        "glow over stone pathways, and pink petals drift lazily through the air. Food stalls line "
-        "both sides of the main path selling festival staples — grilled skewers, shaved ice, "
-        "candied apples, takoyaki, and cotton candy. Game booths are scattered throughout — ring "
-        "toss, goldfish scooping, target shooting, and prize wheels. Deeper into the park the "
-        "crowds thin and lantern light softens until it is just trees, petals, and the sound of a "
-        "nearby stream, with benches tucked along the outer paths. Warm, nostalgic, and a little "
-        "magical — the kind of place that makes people say things they normally wouldn't. This is "
-        "the same festival Fumiko snuck her sisters out to as children, and returning to it "
-        "carries weight none of them are prepared for."
+        "Annual lantern-lit night festival in the central city park: drifting pink sakura petals, "
+        "sizzling street-food stalls (yakitori, buttered potatoes, takoyaki, candied apples, taiyaki, "
+        "cotton candy), ring-toss booths, and quiet streamside benches steeped in childhood nostalgia."
     ),
 }
 
 
 @dataclass
 class CharacterDraft:
-    """Draft character record — editable in code or in the Streamlit Draft Editor tab."""
+    """Comprehensive biometric & narrative character record (backward-compatible with older saves)."""
     name: str
     age: int
     height_str: str
     height_cm: int
     baseline_weight_lbs: float
     current_weight_lbs: float
-    # Baseline body measurements in inches (dynamically scale with weight delta)
+    # Baseline body measurements in inches + baseline body fat %
     baseline_bust_in: float
     baseline_waist_in: float
     baseline_hips_in: float
-    # Inches changed per 1 lb of weight delta (editable fat-distribution scaling)
+    # Inches gained/lost per 1 lb of net weight delta (character-specific adipose distribution)
     dist_bust_per_lb: float
     dist_waist_per_lb: float
     dist_hips_per_lb: float
     # Narrative description of where this character stores fat most noticeably
     fat_distribution_profile: str
-    # Proportional Weight Gain / Loss Factors
+    # Proportional Weight Gain / Loss Lifestyle Factors
     diet_trend: str               # Portion / appetite level
     eating_frequency: str         # How often they eat per day
-    food_quality: str             # Typical diet composition (healthy -> junk food)
+    food_quality: str             # Typical diet composition (healthy -> Lara's stealth-rich cooking)
     activity_level: str           # Current daily physical output
-    baseline_activity_level: str  # Starting activity anchor (so quitting sports creates a real surplus)
-    metabolism_factor: float      # >1.0 faster burn, <1.0 slower burn / easier gain
+    baseline_activity_level: str  # Starting activity anchor (quitting sports creates a true calorie surplus)
+    metabolism_factor: float      # >1.0 faster burn, <1.0 slower burn / easier fat storage
     # Narrative & Physical Anchors
     physical_anchors: str
     wardrobe_notes: str
@@ -246,6 +241,32 @@ class CharacterDraft:
     weight_gain_behavior: str = ""
     has_experienced_weight_gain: bool = False
     story_flags: Dict[str, bool] = field(default_factory=dict)
+    # --- Enhanced Biometric & Longitudinal Tracking Fields (defaults keep old saves working) ---
+    baseline_thigh_in: float = 20.5
+    baseline_arm_in: float = 9.8
+    dist_thigh_per_lb: float = 0.11
+    dist_arm_per_lb: float = 0.05
+    baseline_body_fat_pct: float = 20.0
+    # Immediate stomach fullness (0 = empty, 35 = satisfied, 75 = full, 100+ = stuffed/distended)
+    current_fullness_pct: float = 25.0
+    # Unburned calorie bank accumulated between full-day drifts (3,500 kcal = 1.00 lb)
+    pending_surplus_kcal: float = 0.0
+    cumulative_net_kcal: float = 0.0
+    peak_weight_lbs: float = 0.0
+    lowest_weight_lbs: float = 0.0
+    unlocked_milestones: List[str] = field(default_factory=list)
+    weight_history: List[Dict[str, Any]] = field(default_factory=list)
+    meal_log: List[str] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        if self.peak_weight_lbs <= 0:
+            self.peak_weight_lbs = max(self.baseline_weight_lbs, self.current_weight_lbs)
+        else:
+            self.peak_weight_lbs = max(self.peak_weight_lbs, self.current_weight_lbs)
+        if self.lowest_weight_lbs <= 0:
+            self.lowest_weight_lbs = min(self.baseline_weight_lbs, self.current_weight_lbs)
+        else:
+            self.lowest_weight_lbs = min(self.lowest_weight_lbs, self.current_weight_lbs)
 
 
 DEFAULT_CHARACTERS: Dict[str, CharacterDraft] = {
@@ -261,12 +282,20 @@ DEFAULT_CHARACTERS: Dict[str, CharacterDraft] = {
         baseline_hips_in=35.5,
         dist_bust_per_lb=0.06,
         dist_waist_per_lb=0.14,
-        dist_hips_per_lb=0.15,
+        dist_hips_per_lb=0.16,
+        baseline_thigh_in=20.5,
+        baseline_arm_in=9.8,
+        dist_thigh_per_lb=0.12,
+        dist_arm_per_lb=0.045,
+        baseline_body_fat_pct=19.2,
+        current_fullness_pct=15.0,
         fat_distribution_profile=(
-            "Primary storage: Hips, thighs, and lower belly/midsection (bottom-heavy / seated "
-            "pianist distribution). On her tall 5'11\" frame, early gain spreads subtly before "
-            "rounding out her formerly flat lower stomach and widening her hips and thighs against "
-            "her piano bench and tailored slacks/skirt, with mild softening along her sharp jawline."
+            "Primary storage: Pear / bottom-heavy classical-pianist distribution — hips, outer & "
+            "inner thighs, glutes, and lower belly below the navel. Because of her statuesque 5'11\" "
+            "frame, the first few pounds disguise themselves gracefully until her flat lower abdomen "
+            "develops a warm rounded curve, her hips and thighs spread noticeably wider across her "
+            "leather piano bench, and a subtle softness dulls the aristocratic sharpness of her jawline "
+            "and collarbones while her upper shoulders remain comparatively poised."
         ),
         diet_trend="Light / Deficit",
         eating_frequency="1–2 meals (Often Skips)",
@@ -275,42 +304,44 @@ DEFAULT_CHARACTERS: Dict[str, CharacterDraft] = {
         baseline_activity_level="Light (Daily Walking)",
         metabolism_factor=1.05,
         physical_anchors=(
-            "Tall, long-limbed, slim androgynous frame at 5'11\" (180 cm). Long, flowing "
-            "silver-white hair cascading past her shoulders and down her back (often swept over "
-            "one shoulder or loosely tied back at the piano). Sharp, handsome features, narrow "
-            "waist, prominent collarbones, long piano-player fingers, bright ice-blue eyes. "
-            "Rigid, upright posture; often stands with one hand resting on her hip."
+            "Statuesque, long-limbed, initially slender androgynous build at 5'11\" (180 cm) — towering "
+            "seven inches over Nami and six over Yua. Waist-length, liquid silver-white hair cascading "
+            "down her spine (often swept over one shoulder or pinned loosely at the piano), piercing "
+            "ice-blue eyes, sculpted cheekbones, aristocratic posture, and long, expressive pianist "
+            "fingers. Habitually stands upright with one hand resting against her hip."
         ),
         wardrobe_notes=(
-            "Campus (Private College): tailored dark-red blazer over a crisp white dress shirt, "
-            "slim slacks or structured skirt, polished loafers. Home: oversized sweaters, loose "
-            "t-shirts, and joggers."
+            "Campus (Saika College): tailored dark-red conservatory blazer over a crisp darted white "
+            "button-down dress shirt, high-waisted slim charcoal slacks or structured pleated skirt, "
+            "polished leather loafers, and fitted recital gowns. Home: long knit cardigans, oversized "
+            "cashmere sweaters, and tapered lounge joggers."
         ),
         draft_personality=(
-            "Proud, commanding, theatrical at the piano, coldly dismissive at home. "
-            "Starts as a stubbornly picky eater who skips meals when fixated on practice — "
-            "however, once she experiences gaining weight for the first time, she discovers she "
-            "genuinely loves gaining weight. She NEVER openly expresses this to anyone else "
-            "(keeping her cool, untouchable poise around Nami, Yua, and college classmates), and only "
-            "kind of talks about it privately with Lara. Strictly platonic."
+            "Regal, commanding, exacting at the keyboard, and glacially composed at home. Starts as an "
+            "aloof, picky eater irritated by interruptions to her practice — yet once she experiences "
+            "gaining weight for the first time, a quiet switch flips: she discovers she genuinely LOVES "
+            "the heavy, warm fullness and softening of her body. She fiercely conceals this from Nami, "
+            "Yua, and peers behind untouchable poise, letting only subtle, guarded hints slip in "
+            "private moments with Lara. Strictly platonic."
         ),
         draft_dynamic=(
-            "Treats Lara as an unwelcome outsider/housekeeper at first (having no idea "
-            "Lara is her cousin); butts heads with Nami and keeps both sisters at arm's length. "
-            "If she starts gaining weight from Lara's world-class cooking, her attitude toward "
-            "mealtimes shifts from disdain to quiet anticipation."
+            "Initially treats Lara like a temporary hired nuisance (unaware they are cousins) and "
+            "keeps icy distance from her sisters. Once Lara's stealth-rich cooking puts the first real "
+            "softness onto her tall frame, Fumiko begins lingering near the dining table for seconds "
+            "and late-night dessert plates while pretending it is merely 'fuel for concerto practice.'"
         ),
         craft_and_habits=(
-            "Classical piano virtuoso. Practices for hours in her room, initially skipping meals "
-            "until Lara's cooking disrupts her routine."
+            "Classical piano virtuoso spending 4–6 hours daily seated at the upright piano in her suite "
+            "or conservatory practice rooms — a largely sedentary upper-body craft that lets surplus "
+            "calories settle effortlessly into her hips, thighs, and lower belly."
         ),
         weight_gain_behavior=(
-            "Before first weight gain: indifferent or annoyed by food. "
-            "AFTER experiencing weight gain for the first time: she realizes she genuinely loves "
-            "gaining weight — enjoying the fuller feeling, heavier softness, and snugger fit of "
-            "her clothes — and quietly welcomes bigger portions of Lara's cooking. However, she "
-            "does NOT openly express this preference to anyone else; she only kind of talks about "
-            "it in private, guarded moments with Lara."
+            "Before +2.5 lbs: dismissive of food, eats small portions out of obligation. "
+            "After +2.5 lbs: secretly enamored with gaining weight — savors the taut post-meal "
+            "pressure of a snug waistband against her softening lower stomach, checks her fuller hip "
+            "curve in her bedroom mirror when the door is locked, quietly accepts generous portions "
+            "from Lara, and offers dry, understated confessions of enjoying the extra softness only "
+            "when completely alone with Lara."
         ),
         has_experienced_weight_gain=False,
         story_flags={},
@@ -326,13 +357,20 @@ DEFAULT_CHARACTERS: Dict[str, CharacterDraft] = {
         baseline_waist_in=24.0,
         baseline_hips_in=34.5,
         dist_bust_per_lb=0.07,
-        dist_waist_per_lb=0.17,
+        dist_waist_per_lb=0.175,
         dist_hips_per_lb=0.15,
+        baseline_thigh_in=20.2,
+        baseline_arm_in=10.0,
+        dist_thigh_per_lb=0.13,
+        dist_arm_per_lb=0.055,
+        baseline_body_fat_pct=16.5,
+        current_fullness_pct=30.0,
         fat_distribution_profile=(
-            "Primary storage: Belly / midsection (a soft, pinchable layer building right over her "
-            "formerly toned abs) and thick, plush thighs/hips. Because of her compact 5'4\" height, "
-            "even moderate gain shows quickly around her waistband and athletic shorts, with her "
-            "once-defined shoulders and cheeks softening noticeably."
+            "Primary storage: Compact athletic-to-soft midsection & thick-thigh distribution. On her "
+            "short 5'4\" frame, every single pound has high visual impact: surplus calories immediately "
+            "lay a warm, pinchable cushion directly over her once-cut abdominal muscles, push a soft "
+            "muffin-top swell above tight athletic waistbands, thicken her muscular quads and glutes "
+            "until her inner thighs brush constantly, and round out her cheeks and upper arms."
         ),
         diet_trend="Balanced / Maintenance",
         eating_frequency="3 regular meals",
@@ -341,38 +379,39 @@ DEFAULT_CHARACTERS: Dict[str, CharacterDraft] = {
         baseline_activity_level="Intense Training (Daily Sports)",
         metabolism_factor=1.15,
         physical_anchors=(
-            "Compact, lean, visibly toned athletic build at 5'4\" (163 cm). Defined shoulders, "
-            "runner's calves, quick springy stance, shoulder-length electric-orange hair in a "
-            "messy ponytail, sharp golden eyes, resting scowl. Always looks coiled to move."
+            "Compact, explosive 5'4\" (163 cm) point-guard build — initially lean and tightly muscled "
+            "with cut shoulders, springy runner's calves, and visible ab definition. Electric-orange "
+            "shoulder-length hair tied in a spiky high ponytail, fierce golden eyes, expressive brows, "
+            "and a restless, forward-leaning stance."
         ),
         wardrobe_notes=(
-            "Campus (Private College): Saika College varsity warm-up jacket or zip-up, fitted "
-            "athletic tees, denim shorts or joggers, sneakers. Home: athletic shorts, tank tops, "
-            "oversized team hoodies."
+            "Campus (Saika College): fitted Saika varsity warm-up zip jacket, snug ribbed athletic "
+            "tees or crop tanks, high-waisted denim shorts or tapered team joggers, high-top sneakers. "
+            "Home: elastic-waist basketball shorts, sleeveless compression tanks, and oversized team hoodies."
         ),
         draft_personality=(
-            "Loud, abrasive, hyper-competitive point guard who overtrains out of fear of "
-            "falling behind. After Lara arrives and starts cooking world-class meals, Nami secretly "
-            "develops a strong desire to learn how to cook herself and starts practicing when she "
-            "can. Depending on player choices and story events, she may eventually decide to quit "
-            "basketball altogether. Strictly platonic."
+            "Fiery, loud, defensive, hyper-competitive varsity captain terrified of losing her edge — "
+            "yet secretly enchanted by Lara's culinary artistry. Soon after Lara arrives, Nami develops "
+            "a hidden passion for cooking, sneaking into the kitchen to practice sauces and pastries "
+            "(and constantly taste-testing rich spoonfuls). Depending on story events, she may even "
+            "step away from varsity basketball altogether. Strictly platonic."
         ),
         draft_dynamic=(
-            "Openly hostile and territorial at first (having no idea Lara is her cousin), "
-            "though she lingers near the kitchen watching Lara's professional technique and "
-            "grudgingly eats hearty meals. Clashes frequently with Fumiko."
+            "Barks loudest at Lara on Day 1 (clueless they are cousins) yet hovers by the stove asking "
+            "'purely technical' questions about emulsions and pan-searing while wolfing down second "
+            "plates. Butts heads constantly with Fumiko."
         ),
         craft_and_habits=(
-            "Saika Academy basketball captain (unless she chooses to quit basketball during the "
-            "story). Runs early mornings and drills after school, burning heavy calories — but "
-            "if she pours her energy into learning to cook (and tasting her own dishes) or quits "
-            "basketball, her activity drops sharply and she puts on weight much more easily."
+            "Varsity point guard running intense morning conditioning and afternoon court drills — "
+            "burning huge energy until Lara's calorie-dense cooking and Nami's own kitchen taste-testing "
+            "outpace her burn, or until quitting/easing off basketball causes rapid, dramatic softening."
         ),
         weight_gain_behavior=(
-            "If Nami gains weight, she becomes fascinated by the new softness on her normally "
-            "toned frame and loves playing with it — absentmindedly poking, squeezing, or "
-            "jiggling her softer belly, waist, or thighs — in private or when comfortable around "
-            "Lara (strictly platonic, tactile curiosity rather than romance)."
+            "When Nami gains weight, the contrast between her lifelong hard muscle and her new plush, "
+            "yielding flesh fascinates her. Whenever she thinks nobody is watching (or when relaxed "
+            "around Lara), she absentmindedly pokes, pinches, kneads, or jiggles the soft roll forming "
+            "over her abs and the plush give of her thighs — half-flustered, half-mesmerized by how "
+            "bouncy and soft her compact body feels (strictly tactile curiosity, zero romance)."
         ),
         has_experienced_weight_gain=False,
         story_flags={
@@ -390,13 +429,21 @@ DEFAULT_CHARACTERS: Dict[str, CharacterDraft] = {
         baseline_bust_in=36.5,
         baseline_waist_in=26.5,
         baseline_hips_in=38.5,
-        dist_bust_per_lb=0.14,
-        dist_waist_per_lb=0.14,
+        dist_bust_per_lb=0.135,
+        dist_waist_per_lb=0.15,
         dist_hips_per_lb=0.17,
+        baseline_thigh_in=22.4,
+        baseline_arm_in=10.8,
+        dist_thigh_per_lb=0.135,
+        dist_arm_per_lb=0.06,
+        baseline_body_fat_pct=25.8,
+        current_fullness_pct=40.0,
         fat_distribution_profile=(
-            "Primary storage: All-over plush hourglass — heavily in her hips/thighs and bust, "
-            "paired with a soft, pillowy belly, rounder cheeks, and softer upper arms. Even small "
-            "gains make her already curvy silhouette look noticeably fuller inside her hoodies."
+            "Primary storage: Lush, all-over pillowy hourglass — distributes generously into a heavy, "
+            "full bust, wide plush hips and rubbing thighs, a soft, doughy lower belly that folds gently "
+            "into her lap whenever she slouches, rounder cheeks, and soft upper arms. With zero muscle "
+            "tension and a sedentary floor-lounging lifestyle, every pound immediately deepens her "
+            "plush, yielding curves and eats up the slack inside her oversized hoodies."
         ),
         diet_trend="Hearty / Mild Surplus",
         eating_frequency="3 meals + snacks",
@@ -405,31 +452,38 @@ DEFAULT_CHARACTERS: Dict[str, CharacterDraft] = {
         baseline_activity_level="Sedentary (Desk / Floor)",
         metabolism_factor=0.88,
         physical_anchors=(
-            "Softer, naturally curvy build at 5'5\" (165 cm) despite a completely sedentary "
-            "lifestyle. Rounder cheeks, slight slouch, relaxed hands, fluffy messy lavender hair, "
-            "large reddish eyes, small fang tooth when smirking. Moves unhurriedly and curls up "
-            "on sofas or floors."
+            "Naturally curvy, soft, zero-athleticism build at 5'5\" (165 cm). Fluffy, untamed pastel-"
+            "lavender hair framing plump cheeks, large half-lidded reddish-violet eyes, a tiny cute "
+            "fang peeking out when she smirks, soft uncalloused hands, and a permanent cozy slouch. "
+            "Moves at an unhurried shuffle and gravitates toward cushions, rugs, and blankets."
         ),
         wardrobe_notes=(
-            "Campus (Private College): oversized hoodies layered with casual jackets, relaxed "
-            "skirts or sweatpants, pink sneakers. Home: oversized hoodies, baggy shorts, fuzzy socks."
+            "Campus (Saika College): pastel oversized hoodies layered under loose casual jackets, "
+            "elastic-waist pleated skirts or soft fleece sweatpants, scuffed pink sneakers. "
+            "Home: extra-baggy hoodies, short lounge shorts often hidden under her hoodie hem, "
+            "and thick fuzzy crew socks."
         ),
         draft_personality=(
-            "Laid-back, mischievous, aloof math prodigy (IQ 180+). Teases her sisters "
-            "with dry remarks. Insatiable sweet tooth and zero interest in exercise. Strictly platonic."
+            "Deadpan, observant, mischievous math genius (IQ 180+) who solves Putnam-level proofs "
+            "lying upside-down on the carpet with sugar on her thumb. Utterly allergic to physical "
+            "exertion, ruled by a bottomless sweet tooth, and delighted to swap convenience-store "
+            "candy for Lara's patisserie-grade desserts. Strictly platonic."
         ),
         draft_dynamic=(
-            "Coolly indifferent to Lara rather than hostile (having no idea Lara is her "
-            "cousin); quietly eats Lara's cooking and desserts without complaint and watches "
-            "household shifts from the sidelines."
+            "Zero hostility toward Lara from Day 1 (unaware they are cousins) — treats Lara like a "
+            "miraculous dessert dispenser, drifts silently into the kitchen whenever an oven timer "
+            "chimes, and makes dry observations when Fumiko's or Nami's clothes start looking tight."
         ),
         craft_and_habits=(
-            "Competitive mathematician. Solves problems lying on the floor eating candy and "
-            "pastries; almost never exercises, making her naturally prone to gradual weight gain."
+            "Collegiate mathematics prodigy. Burns almost nothing physically, grazes continuously "
+            "while working through equations, and naps right after heavy carb-and-cream meals — "
+            "making her the fastest, most effortless gainer in the house."
         ),
         weight_gain_behavior=(
-            "Unbothered and lazily amused by gradual weight gain; mostly notices when hoodies "
-            "stop feeling oversized or when her sisters comment."
+            "Completely unbothered and lazily amused as she grows softer and heavier. She treats "
+            "shrinking hoodies, snugger skirt waistbands, and getting winded halfway up the mansion "
+            "staircase as mildly entertaining physics problems, resting bowls or notebooks right atop "
+            "her rounded belly when lounging."
         ),
         has_experienced_weight_gain=False,
         story_flags={},
@@ -441,7 +495,7 @@ DEFAULT_CHARACTERS: Dict[str, CharacterDraft] = {
 # 1B. YEARLY ACADEMIC, SPORTS, RECITAL & US MATH COMPETITION CALENDAR
 # ============================================================================
 
-DEFAULT_START_DATE = date(2027, 3, 5)  # Friday, Mar 5, 2027 (Exactly 2 weeks before Nami's Championship Game)
+DEFAULT_START_DATE = date(2027, 3, 5)  # Friday, Mar 5, 2027 (2 weeks before Nami's Championship Game)
 
 DEFAULT_CALENDAR_EVENTS: List[Dict[str, str | int]] = [
     # --- Fall Semester ---
@@ -478,7 +532,7 @@ DEFAULT_CALENDAR_EVENTS: List[Dict[str, str | int]] = [
     {
         "month": 11, "day": 26, "category": "Household · Seasonal",
         "title": "Thanksgiving Break",
-        "details": "Long weekend off from college classes; quiet days around the mansion.",
+        "details": "Long weekend off from college classes; quiet feast days around the mansion.",
     },
     {
         "month": 12, "day": 5, "category": "Yua · US Math",
@@ -565,7 +619,7 @@ DEFAULT_CALENDAR_EVENTS: List[Dict[str, str | int]] = [
 ]
 
 
-def get_season_status(current_date: date, characters: Dict[str, "CharacterDraft"]) -> Dict[str, str]:
+def get_season_status(current_date: date, characters: Dict[str, CharacterDraft]) -> Dict[str, str]:
     """Return active academic term and each sister's current seasonal phase."""
     m, d = current_date.month, current_date.day
 
@@ -580,7 +634,7 @@ def get_season_status(current_date: date, characters: Dict[str, "CharacterDraft"
 
     nami = characters.get("Nami")
     if nami and nami.story_flags.get("quit_basketball", False):
-        bball = "Quit Basketball (Off-Court)"
+        bball = "Quit Basketball (Off-Court / Kitchen Focus)"
     elif (m == 10 and d >= 15) or (m == 11 and d < 6):
         bball = "Preseason & Conditioning"
     elif (m == 11 and d >= 6) or (m == 12):
@@ -588,7 +642,7 @@ def get_season_status(current_date: date, characters: Dict[str, "CharacterDraft"
     elif m in (1, 2):
         bball = "Conference Play (Peak Regular Season)"
     elif m == 3 or (m == 4 and d <= 6):
-        bball = "Postseason & March Madness Playoffs"
+        bball = "Postseason & Championship Playoffs"
     else:
         bball = "Off-Season / Summer Conditioning"
 
@@ -602,19 +656,19 @@ def get_season_status(current_date: date, characters: Dict[str, "CharacterDraft"
         piano = "Repertoire Prep & Daily Practice"
 
     if m in (10, 11) or (m == 12 and d <= 5):
-        math = "Fall US Collegiate Season (VTRMC -> Putnam Prep)"
+        math_phase = "Fall US Collegiate Season (VTRMC -> Putnam Prep)"
     elif m in (1, 2, 3, 4):
-        math = "Spring US Collegiate Season (MCM, Integration Bee, Spring Olympiad)"
+        math_phase = "Spring US Collegiate Season (MCM, Integration Bee, Spring Olympiad)"
     elif m in (7, 8):
-        math = "Summer International University Championship (IMC)"
+        math_phase = "Summer International University Championship (IMC)"
     else:
-        math = "Off-Season / Independent Problem Solving"
+        math_phase = "Off-Season / Independent Problem Solving"
 
     return {
         "academic_term": term,
         "nami_basketball": bball,
         "fumiko_piano": piano,
-        "yua_math": math,
+        "yua_math": math_phase,
     }
 
 
@@ -642,70 +696,96 @@ def get_upcoming_events(
     return upcoming[:limit]
 
 
-def format_time_label(current_date: date, day_counter: int, location: str, time_of_day: str = "Afternoon") -> str:
+def format_time_label(
+    current_date: date,
+    day_counter: int,
+    location: str,
+    time_of_day: str = "Afternoon (4:10 PM)",
+) -> str:
     return f"Day {day_counter} · {current_date.strftime('%a, %b %d, %Y')} · {time_of_day} · {location}"
 
 
 # ============================================================================
-# 2. PROPORTIONAL WEIGHT GAIN, WEIGHT LOSS & MEASUREMENT MECHANICS
+# 2. BIOMETRIC WEIGHT GAIN, FULLNESS, WARDROBE-FIT & MILESTONE ENGINE
 # ============================================================================
 
+# 11 fine-grained tiers covering both weight loss and extensive progressive weight gain
 WEIGHT_TIERS: List[Tuple[float, float, str, str]] = [
     (
         -999.0, -14.0,
         "Markedly Lean / Underfed",
-        "Noticeably gaunt through the cheeks and wrists; sharp collarbones and shoulder blades; "
-        "tailored blazers and hoodies hang loosely with excess fabric pooling at the waist; belt or "
-        "skirt waistband sits slack; lower physical stamina."
+        "Hollowed cheeks and sharp wrists; prominent collarbones and ribs; tailored jackets, shirts, "
+        "and hoodies hang slack around the torso; waistbands slip down the hips; lower physical endurance.",
     ),
     (
         -14.0, -6.0,
         "Visibly Slimmer / Drawn",
-        "Narrower waistline and leaner limbs; jawline and tendons look more defined; sleeves "
-        "and collars feel a bit roomy; subtle hollows at the cheeks and collarbone."
+        "Narrower waist and leaner thighs; sharper jawline and tendons; collars, cuffs, and waistbands "
+        "sit noticeably loose with extra fabric gathering when belted.",
     ),
     (
         -6.0, -2.0,
         "Slightly Trimmer",
-        "Subtle tightening around the midsection and face; clothes drape a touch looser than "
-        "usual without looking ill-fitting."
+        "Subtle tightening through the waist and face; fitted garments drape with a fraction of extra ease.",
     ),
     (
         -2.0, 2.5,
         "Baseline Build",
-        "Matches baseline proportions and silhouette; standard campus outfits and home clothes fit as expected."
+        "Matches baseline silhouette, posture, and muscle-to-softness ratio; campus uniforms, athletic "
+        "gear, and loungewear fit exactly as intended.",
     ),
     (
-        2.5, 7.5,
-        "Slightly Softer",
-        "A faint layer of softness settling into her primary storage zones; skirt waistbands "
-        "and fitted shirt buttons sit a little snugger after meals; hoodies still mask most of it."
+        2.5, 6.5,
+        "Subtly Softer",
+        "Early, tactile layer of warmth and softness smoothing out her primary fat-storage zones; "
+        "fitted waistbands and shirt buttons feel noticeably snugger after Lara's meals, though loose "
+        "outerwear still conceals the change at a casual glance.",
     ),
     (
-        7.5, 16.0,
+        6.5, 12.0,
         "Noticeably Fuller",
-        "Clear, unmistakable softness concentrated in her primary storage zones; face looks "
-        "rounder; tailored blazer pulls subtly across the torso and buttons; fitted skirt or slacks "
-        "waistband presses into the waist; athletic gear or joggers cling more tightly."
+        "Unmistakable rounding in her primary storage zones; softer cheeks and jawline; fitted waistbands "
+        "indent the flesh slightly when seated; inner thighs brush together more readily; tailored tops "
+        "or athletic tees pull gently across chest and midsection.",
     ),
     (
-        16.0, 28.0,
-        "Significantly Heavier",
-        "Pronounced weight gain altering silhouette and posture; soft overhang over snug "
-        "waistbands, fuller thighs rubbing together when walking, visibly plush upper arms and "
-        "softer jawline; tailored blazer feels tight across the shoulders and ribs; oversized "
-        "hoodies now fit like regular garments; quicker to wind on stairs."
+        12.0, 19.0,
+        "Plush & Curvier",
+        "Clear silhouette shift visible even across a room; plush pinchable fullness at the waist/belly "
+        "and thicker thighs/hips; button plackets gap slightly under tension, elastic shorts ride up, "
+        "and formerly baggy hoodies lose most of their drape.",
     ),
     (
-        28.0, 999.0,
-        "Heavy / Deeply Softened",
-        "Dramatic physical transformation from baseline; broad, plush silhouette heavily "
-        "accentuating her primary storage zones; older campus outfits strain visibly at seams and "
-        "buttons or require sizing up; slower, heavier gait and noticeable shift in stance."
+        19.0, 28.0,
+        "Visibly Chubby / Heavy-Set",
+        "Pronounced weight gain reshaping posture, gait, and center of gravity; soft belly overhang "
+        "above snug waistbands, plush thighs rubbing steadily with each step, fuller upper arms and "
+        "rounded face; baseline campus outfits strain across seams and buttons; quicker breath on stairs.",
+    ),
+    (
+        28.0, 40.0,
+        "Significantly Heavier & Thickened",
+        "Substantial, heavy softness dominating her silhouette; deep seated belly fold, broad plush hips "
+        "and thighs filling chair widths, soft submental fullness under the chin; older tailored or "
+        "fitted garments barely fasten or require sizing up; unhurried, heavier footfalls.",
+    ),
+    (
+        40.0, 55.0,
+        "Deeply Plush & Outgrowing Wardrobe",
+        "Major physical transformation (+40 to +55 lbs); generous, pillowy rolls at the waist and back "
+        "when seated, wide heavy hips, thick soft upper arms, and constant fabric tension even in "
+        "sized-up loungewear; stairs and brisk walks bring immediate warmth and deeper breathing.",
+    ),
+    (
+        55.0, 9999.0,
+        "Heavily Rounded / Dramatic Transformation",
+        "Dramatic, unmistakable fullness (+55+ lbs above baseline); broad, deeply cushioned figure "
+        "with prominent belly apron, wide rubbing thighs, plump cheeks, and heavy, deliberate movement; "
+        "baseline wardrobe completely outgrown in favor of stretchy or custom-sized clothing.",
     ),
 ]
 
-ACTIVITY_MULTIPLIERS = {
+ACTIVITY_MULTIPLIERS: Dict[str, float] = {
     "Sedentary (Desk / Floor)": 1.20,
     "Light (Daily Walking)": 1.35,
     "Moderate (Active Routine)": 1.50,
@@ -713,30 +793,33 @@ ACTIVITY_MULTIPLIERS = {
     "Overtraining (Two-a-Days)": 1.84,
 }
 
-DIET_PORTION_MULTIPLIERS = {
+DIET_PORTION_MULTIPLIERS: Dict[str, float] = {
     "Severe Deficit / Skipping": 0.78,
     "Light / Deficit": 0.92,
     "Balanced / Maintenance": 1.00,
-    "Hearty / Mild Surplus": 1.08,
-    "Heavy Surplus": 1.18,
+    "Hearty / Mild Surplus": 1.09,
+    "Heavy Surplus": 1.19,
+    "Indulgent Feasting / Second Helpings": 1.30,
 }
 
-EATING_FREQUENCY_KCAL = {
-    "1–2 meals (Often Skips)": -150,
+EATING_FREQUENCY_KCAL: Dict[str, int] = {
+    "1–2 meals (Often Skips)": -160,
     "3 regular meals": 0,
-    "3 meals + snacks": 110,
-    "Constant grazing / late-night eating": 250,
+    "3 meals + snacks": 130,
+    "3 meals + afternoon pastry & late-night plate": 240,
+    "Constant grazing / late-night eating": 340,
 }
 
-FOOD_QUALITY_FACTORS = {
+FOOD_QUALITY_FACTORS: Dict[str, Dict[str, float]] = {
     "Whole / Healthy Home-Cooked": {"density_mult": 0.94, "storage_kcal": -70},
     "Mixed / Everyday Home-Cooked": {"density_mult": 1.00, "storage_kcal": 0},
-    "Rich / Carb-Heavy Comfort Food": {"density_mult": 1.05, "storage_kcal": 85},
-    "Lara's Cooking (Unnoticeably High-Calorie)": {"density_mult": 1.07, "storage_kcal": 150},
-    "Convenience Store / Junk Food & Sweets": {"density_mult": 1.08, "storage_kcal": 140},
+    "Rich / Carb-Heavy Comfort Food": {"density_mult": 1.05, "storage_kcal": 95},
+    "Lara's Cooking (Unnoticeably High-Calorie)": {"density_mult": 1.08, "storage_kcal": 175},
+    "Lara's Ultra-Rich Feasts & Patisserie": {"density_mult": 1.13, "storage_kcal": 290},
+    "Convenience Store / Junk Food & Sweets": {"density_mult": 1.08, "storage_kcal": 145},
 }
 
-HAZY_SKIP_PRESETS = {
+HAZY_SKIP_PRESETS: Dict[str, Tuple[int, int]] = {
     "A Few Blurred Days (3–5 days)": (3, 5),
     "A Quiet Week (7 days)": (7, 7),
     "A Drift of Weeks (14–21 days)": (14, 21),
@@ -744,28 +827,236 @@ HAZY_SKIP_PRESETS = {
     "A Hazy Season (60–75 days)": (60, 75),
 }
 
-ROUTINE_BIAS_KCAL = {
+ROUTINE_BIAS_KCAL: Dict[str, Dict[str, int]] = {
     "Character-Driven (Use each sister's exact lifestyle settings)": {},
-    "Lara's Non-Stop Stealth High-Calorie Cooking (+200 to +320 kcal/day)": {
-        "Fumiko": 200, "Nami": 250, "Yua": 320,
+    "Lara's Non-Stop Stealth High-Calorie Cooking (+220 to +350 kcal/day)": {
+        "Fumiko": 220, "Nami": 270, "Yua": 350,
     },
-    "Heavy Home-Cooked Feasts (+200 to +300 kcal/day)": {
-        "Fumiko": 200, "Nami": 240, "Yua": 300,
+    "Heavy Home-Cooked Feasts & Late Desserts (+300 to +460 kcal/day)": {
+        "Fumiko": 320, "Nami": 360, "Yua": 460,
     },
-    "Nami's Cooking Practice & Taste-Testing (+180 to +320 kcal/day)": {
-        "Fumiko": 180, "Nami": 320, "Yua": 240,
+    "Nami's Cooking Practice & Taste-Testing (+200 to +380 kcal/day)": {
+        "Fumiko": 200, "Nami": 380, "Yua": 260,
     },
     "Grueling Crunch & Skipped Meals (-280 to -120 kcal/day)": {
         "Fumiko": -280, "Nami": -240, "Yua": -120,
     },
-    "Lazy Convenience-Store & Sweets Drift (+100 to +320 kcal/day)": {
-        "Fumiko": 100, "Nami": 180, "Yua": 320,
+    "Lazy Convenience-Store & Sweets Drift (+120 to +340 kcal/day)": {
+        "Fumiko": 120, "Nami": 190, "Yua": 340,
     },
 }
 
+QUICK_MEAL_PRESETS: Dict[str, Dict[str, Any]] = {
+    "Lara's Stealth-Rich Meal (+550 kcal, +45% fullness)": {
+        "kcal": 550.0, "fullness_delta": 45.0, "label": "ate a plate of Lara's stealth-rich cooking",
+    },
+    "Second Helpings & Cream Dessert (+950 kcal, +70% fullness)": {
+        "kcal": 950.0, "fullness_delta": 70.0, "label": "finished second helpings plus Lara's rich dessert",
+    },
+    "Late-Night Kitchen Grazing / Sauce Tasting (+400 kcal, +30% fullness)": {
+        "kcal": 400.0, "fullness_delta": 30.0, "label": "snuck late-night kitchen tastings and snacks",
+    },
+    "Full Multi-Course Mansion Feast (+1,450 kcal, +90% fullness)": {
+        "kcal": 1450.0, "fullness_delta": 90.0, "label": "indulged in a multi-course high-calorie feast",
+    },
+    "Hard Practice / Workout Burn (-450 kcal, -25% fullness)": {
+        "kcal": -450.0, "fullness_delta": -25.0, "label": "burned calories in an intense session",
+    },
+}
+
+# 5-Stage Progressive Milestones per Sister
+CHARACTER_MILESTONE_DEFS: Dict[str, List[Tuple[str, float, str]]] = {
+    "Fumiko": [
+        (
+            "fumiko_gain_2_5",
+            2.5,
+            "Milestone (+2.5 lbs — Secret Awakening): Fumiko noticed the first warm softness along her "
+            "lower abdomen and hips — and discovered she secretly LOVES gaining weight. She shifts from "
+            "skipping meals to eating 3 hearty meals a day while hiding her enjoyment from everyone "
+            "except guarded, understated moments alone with Lara.",
+        ),
+        (
+            "fumiko_gain_7_5",
+            7.5,
+            "Milestone (+7.5 lbs — Conservatory Skirt Pinch): Fumiko's structured campus skirt waistband "
+            "now indents her softened waist when seated at the grand piano, and her thighs spread noticeably "
+            "wider across the leather bench. Publicly icy, she quietly lingers for Lara's richest sauces.",
+        ),
+        (
+            "fumiko_gain_15",
+            15.0,
+            "Milestone (+15.0 lbs — Button-Placket Tension): Fumiko's once-androgynous 5'11\" frame now "
+            "carries unmistakable pear-shaped curves, a rounded lower belly, and a softer jawline beneath "
+            "her silver-white hair; her crisp white shirt pulls taut at the lower buttons.",
+        ),
+        (
+            "fumiko_gain_25",
+            25.0,
+            "Milestone (+25.0 lbs — Recital Wardrobe Crisis): Fumiko's tailored dark-red blazer and formal "
+            "slacks strain tightly across her hips and midsection; behind her locked bedroom door, she "
+            "traces the plushness in her full-length mirror with quiet satisfaction.",
+        ),
+        (
+            "fumiko_gain_40",
+            40.0,
+            "Milestone (+40.0 lbs — Statuesque Plushness): Fumiko's commanding 5'11\" silhouette has "
+            "transformed into a lush, heavy-hipped figure with a deep seated belly fold and regal, "
+            "unhurried poise — secretly devoted to Lara's most indulgent cooking.",
+        ),
+    ],
+    "Nami": [
+        (
+            "nami_gain_2_5",
+            2.5,
+            "Milestone (+2.5 lbs — Softening Abs): A warm, pinchable layer has blurred the lower edge of "
+            "Nami's toned abs. Caught off guard, she starts absentmindedly poking and pinching the new "
+            "give in private.",
+        ),
+        (
+            "nami_gain_7_5",
+            7.5,
+            "Milestone (+7.5 lbs — Taste-Tester's Waistband): Between Lara's meals and Nami's secret "
+            "cooking practice, her compact 5'4\" frame shows clear fullness — athletic shorts hug thicker "
+            "thighs and press a soft swell above her waistband.",
+        ),
+        (
+            "nami_gain_15",
+            15.0,
+            "Milestone (+15.0 lbs — Buried Six-Pack & Tactile Habit): Nami's defined abs have vanished "
+            "beneath a soft, bouncy belly that jiggles on sudden court stops; when lounging near Lara, "
+            "she absentmindedly squeezes her plush waist and thighs.",
+        ),
+        (
+            "nami_gain_25",
+            25.0,
+            "Milestone (+25.0 lbs — Varsity Zip Strain): On Nami's short 5'4\" build, +25 lbs looks "
+            "dramatically thick and plush — her varsity jacket pulls tight across her rounded belly, her "
+            "thighs rub firmly on every stride, and stairs wind her noticeably faster.",
+        ),
+        (
+            "nami_gain_40",
+            40.0,
+            "Milestone (+40.0 lbs — Deeply Cushioned Point Guard): Nami's compact frame is now heavily "
+            "rounded with a prominent soft belly overhang, thick plush thighs, and fuller cheeks — "
+            "constantly fidgeting with her own softness whenever she sits down.",
+        ),
+    ],
+    "Yua": [
+        (
+            "yua_gain_2_5",
+            2.5,
+            "Milestone (+2.5 lbs — Pastry Cushion): Lara's patisserie treats immediately deepen the "
+            "pillowy softness of Yua's bust, hips, and belly as she lounges on the carpet.",
+        ),
+        (
+            "yua_gain_7_5",
+            7.5,
+            "Milestone (+7.5 lbs — Shrinking Oversized Hoodies): Yua notices her favorite cavernous "
+            "pastel hoodies no longer hang loose — the fleece now rests flush against her fuller chest, "
+            "rounded belly, and wide hips, earning a lazy fang-toothed smirk.",
+        ),
+        (
+            "yua_gain_15",
+            15.0,
+            "Milestone (+15.0 lbs — Plush Lap Fold): Yua's lush hourglass build has grown visibly chubby; "
+            "her soft belly folds warmly into her lap whenever she hunches over math proofs, convenient "
+            "for balancing snack plates.",
+        ),
+        (
+            "yua_gain_25",
+            25.0,
+            "Milestone (+25.0 lbs — Outgrown Hoodie Hem): Yua's once-oversized hoodies now cling snugly "
+            "and ride up over her broad, pillowy hips and overhanging belly; she shuffles unhurriedly "
+            "and treats stairs as avoidable cardio.",
+        ),
+        (
+            "yua_gain_40",
+            40.0,
+            "Milestone (+40.0 lbs — Ultra-Plush Math Prodigy): Yua's 5'5\" frame is luxuriously rounded "
+            "from plump cheeks to heavy bust, deep soft belly, and thick rubbing thighs, straining every "
+            "sweatshirt seam in blissful comfort.",
+        ),
+    ],
+}
+
+
+def compute_fullness_state(fullness_pct: float) -> Dict[str, Any]:
+    """Translate stomach fullness (0–130%) into temporary belly swell (inches) and sensory state."""
+    clamped = max(0.0, min(130.0, float(fullness_pct)))
+    if clamped <= 25.0:
+        swell_in = 0.0
+    else:
+        swell_in = round(((clamped - 25.0) / 100.0) * 1.95, 2)
+
+    if clamped < 15.0:
+        label = "Empty / Hungry"
+        desc = "Stomach empty and flat; slight hunger pangs."
+    elif clamped < 40.0:
+        label = "Comfortable / Settled"
+        desc = "Normal resting stomach profile with no post-meal distension."
+    elif clamped < 68.0:
+        label = "Pleasantly Full"
+        desc = f"Warmly satisfied after eating; lower abdomen subtly rounder (+{swell_in:.1f}\" post-meal swell)."
+    elif clamped < 92.0:
+        label = "Very Full / Heavy"
+        desc = (
+            f"Heavy, calorie-dense meal sitting warmly in her belly; midsection pushes noticeably firmer "
+            f"against her waistband (+{swell_in:.1f}\" post-meal belly expansion)."
+        )
+    else:
+        label = "Stuffed / Tautly Distended"
+        desc = (
+            f"Thoroughly stuffed from rich portions; stomach taut, warm, and visibly rounded outward "
+            f"(+{swell_in:.1f}\" post-meal distension), encouraging unbuttoned waistbands and slow breathing."
+        )
+    return {
+        "pct": round(clamped, 1),
+        "swell_in": swell_in,
+        "label": label,
+        "description": desc,
+    }
+
+
+def compute_bmi_and_body_fat(char: CharacterDraft) -> Dict[str, float | str]:
+    """Compute live BMI, BMI classification, and estimated body fat % from weight delta."""
+    height_m = max(1.2, char.height_cm / 100.0)
+    weight_kg = char.current_weight_lbs * 0.45359237
+    base_kg = char.baseline_weight_lbs * 0.45359237
+    bmi = weight_kg / (height_m * height_m)
+    base_bmi = base_kg / (height_m * height_m)
+
+    base_fat_lbs = char.baseline_weight_lbs * (char.baseline_body_fat_pct / 100.0)
+    delta_lbs = char.current_weight_lbs - char.baseline_weight_lbs
+    if delta_lbs >= 0:
+        adipose_share = 0.76 if "Intense" in char.activity_level or "Overtraining" in char.activity_level else 0.84
+        est_fat_lbs = base_fat_lbs + delta_lbs * adipose_share
+    else:
+        est_fat_lbs = max(char.current_weight_lbs * 0.09, base_fat_lbs + delta_lbs * 0.72)
+    body_fat_pct = max(9.0, min(60.0, (est_fat_lbs / max(char.current_weight_lbs, 70.0)) * 100.0))
+
+    if bmi < 18.5:
+        bmi_cat = "Underweight"
+    elif bmi < 25.0:
+        bmi_cat = "Normal Range"
+    elif bmi < 30.0:
+        bmi_cat = "Overweight / Softened"
+    elif bmi < 35.0:
+        bmi_cat = "Class I Heavy / Obese"
+    else:
+        bmi_cat = "Class II+ Heavy"
+
+    return {
+        "bmi": round(bmi, 1),
+        "base_bmi": round(base_bmi, 1),
+        "bmi_delta": round(bmi - base_bmi, 1),
+        "bmi_category": bmi_cat,
+        "body_fat_pct": round(body_fat_pct, 1),
+        "body_fat_delta": round(body_fat_pct - char.baseline_body_fat_pct, 1),
+    }
+
 
 def compute_energy_profile(char: CharacterDraft, extra_daily_kcal: float = 0.0) -> Dict[str, float]:
-    """Proportional daily energy model (3,500 kcal ≈ 1 lb)."""
+    """Proportional daily energy model (3,500 kcal ≈ 1 lb) using Mifflin-St Jeor BMR."""
     weight_kg = char.current_weight_lbs * 0.45359237
     bmr = (10.0 * weight_kg + 6.25 * char.height_cm - 5.0 * char.age - 161.0) * char.metabolism_factor
     act_mult = ACTIVITY_MULTIPLIERS.get(char.activity_level, 1.35)
@@ -782,10 +1073,15 @@ def compute_energy_profile(char: CharacterDraft, extra_daily_kcal: float = 0.0) 
     freq_kcal = EATING_FREQUENCY_KCAL.get(char.eating_frequency, 0)
     fq = FOOD_QUALITY_FACTORS.get(char.food_quality, {"density_mult": 1.0, "storage_kcal": 0})
 
+    craft_bonus_kcal = 0.0
+    if char.name == "Nami" and char.story_flags.get("secretly_learning_to_cook", False):
+        craft_bonus_kcal += 135.0
+
     daily_intake = (
         (base_intake_anchor * portion_mult * fq["density_mult"])
         + freq_kcal
         + fq["storage_kcal"]
+        + craft_bonus_kcal
         + extra_daily_kcal
     )
     daily_intake = max(750.0, daily_intake)
@@ -798,49 +1094,317 @@ def compute_energy_profile(char: CharacterDraft, extra_daily_kcal: float = 0.0) 
 
     daily_lbs = effective_kcal / 3500.0
     weekly_lbs = daily_lbs * 7.0
+    monthly_lbs = daily_lbs * 30.0
 
     return {
         "bmr": round(bmr),
         "tdee": round(tdee),
         "intake": round(daily_intake),
         "net_kcal": round(net_kcal),
-        "daily_lbs": round(daily_lbs, 3),
+        "effective_kcal": round(effective_kcal),
+        "daily_lbs": round(daily_lbs, 4),
         "weekly_lbs": round(weekly_lbs, 2),
+        "monthly_lbs": round(monthly_lbs, 1),
     }
+
+
+def _tapered_delta(delta_lbs: float, rate_per_lb: float) -> float:
+    """Smooth anatomical scaling: full linear rate up to +35 lbs, gently tapering for ultra-high gains."""
+    if delta_lbs <= 35.0:
+        return delta_lbs * rate_per_lb
+    excess = delta_lbs - 35.0
+    return (35.0 * rate_per_lb) + (excess * rate_per_lb * 0.78)
 
 
 def get_current_measurements(char: CharacterDraft) -> Dict[str, float]:
-    """Compute live Bust / Waist (Belly) / Hips in inches from baseline + character-specific fat distribution."""
+    """Compute live 6-zone measurements in inches (including resting waist vs. post-meal belly)."""
     delta = char.current_weight_lbs - char.baseline_weight_lbs
-    bust = round(max(26.0, char.baseline_bust_in + delta * char.dist_bust_per_lb), 1)
-    waist = round(max(19.0, char.baseline_waist_in + delta * char.dist_waist_per_lb), 1)
-    hips = round(max(28.0, char.baseline_hips_in + delta * char.dist_hips_per_lb), 1)
+    fullness = compute_fullness_state(char.current_fullness_pct)
+
+    bust = round(max(26.0, char.baseline_bust_in + _tapered_delta(delta, char.dist_bust_per_lb)), 1)
+    waist = round(max(19.0, char.baseline_waist_in + _tapered_delta(delta, char.dist_waist_per_lb)), 1)
+    belly_live = round(waist + fullness["swell_in"], 1)
+    hips = round(max(28.0, char.baseline_hips_in + _tapered_delta(delta, char.dist_hips_per_lb)), 1)
+    thigh = round(max(15.0, char.baseline_thigh_in + _tapered_delta(delta, char.dist_thigh_per_lb)), 1)
+    arm = round(max(7.5, char.baseline_arm_in + _tapered_delta(delta, char.dist_arm_per_lb)), 1)
+
     return {
         "bust_in": bust,
         "waist_in": waist,
+        "belly_live_in": belly_live,
         "hips_in": hips,
+        "thigh_in": thigh,
+        "arm_in": arm,
         "bust_delta": round(bust - char.baseline_bust_in, 1),
         "waist_delta": round(waist - char.baseline_waist_in, 1),
+        "belly_live_delta": round(belly_live - char.baseline_waist_in, 1),
         "hips_delta": round(hips - char.baseline_hips_in, 1),
+        "thigh_delta": round(thigh - char.baseline_thigh_in, 1),
+        "arm_delta": round(arm - char.baseline_arm_in, 1),
+        "post_meal_swell_in": fullness["swell_in"],
     }
 
 
-def get_weight_tier(char: CharacterDraft) -> Dict[str, str | float]:
-    delta = round(char.current_weight_lbs - char.baseline_weight_lbs, 1)
-    for low, high, label, desc in WEIGHT_TIERS:
-        if low <= delta < high:
+def get_weight_tier(char: CharacterDraft) -> Dict[str, Any]:
+    raw_delta = char.current_weight_lbs - char.baseline_weight_lbs
+    delta = round(raw_delta, 2)
+    next_tier_label = "Max Tier"
+    lbs_to_next_tier = 0.0
+
+    for idx, (low, high, label, desc) in enumerate(WEIGHT_TIERS):
+        if low <= raw_delta < high:
+            if idx + 1 < len(WEIGHT_TIERS):
+                next_tier_label = WEIGHT_TIERS[idx + 1][2]
+                lbs_to_next_tier = round(max(0.0, high - raw_delta), 2)
             return {
-                "delta": delta,
+                "delta": round(raw_delta, 1),
+                "precise_delta": delta,
                 "label": label,
                 "description": desc,
+                "next_tier_label": next_tier_label,
+                "lbs_to_next_tier": lbs_to_next_tier,
             }
-    return {"delta": delta, "label": "Baseline Build", "description": "Baseline fit."}
+    return {
+        "delta": round(raw_delta, 1),
+        "precise_delta": delta,
+        "label": "Baseline Build",
+        "description": "Baseline fit.",
+        "next_tier_label": "Subtly Softer",
+        "lbs_to_next_tier": 2.5,
+    }
+
+
+def compute_wardrobe_fit(char: CharacterDraft) -> Dict[str, str]:
+    """Generate exact garment-by-garment fit physics from live inch deltas + post-meal belly swell."""
+    meas = get_current_measurements(char)
+    w_swell = meas["belly_live_delta"]
+    h_gain = meas["hips_delta"]
+    b_gain = meas["bust_delta"]
+    t_gain = meas["thigh_delta"]
+    max_lower = max(w_swell, h_gain)
+
+    if char.name == "Fumiko":
+        if max_lower < -0.6:
+            campus = "Tailored dark-red blazer and high-waisted slacks hang looser than tailored, waistband slipping slightly below her hipbones."
+            home = "Cashmere lounge sweaters drape spaciously off her sharp collarbones."
+        elif max_lower < 0.8:
+            campus = "Tailored dark-red blazer, crisp white button-down, and structured skirt/slacks fit cleanly with sharp conservatory lines."
+            home = "Oversized knit sweaters and joggers drape comfortably over her tall frame."
+        elif max_lower < 2.0:
+            campus = (
+                f"Structured skirt/slacks waistband sits snugly against her softened lower abdomen (+{w_swell:.1f}\" live waist/belly), "
+                f"leaving a faint red seam mark after hours on the piano bench; white dress shirt skims closer across her ribs."
+            )
+            home = f"Lounge joggers hug her fuller hips and thighs (+{h_gain:.1f}\" hips) instead of hanging straight."
+        elif max_lower < 3.8:
+            campus = (
+                f"High-waisted slacks and pleated skirt pinch firmly into a warm lower-belly curve (+{w_swell:.1f}\"), "
+                f"fabric pulling taut with horizontal creases across her widened hips (+{h_gain:.1f}\") and thighs (+{t_gain:.1f}\"); "
+                f"lower buttons of her crisp white dress shirt pull slightly apart when seated at the keyboard."
+            )
+            home = "Formerly oversized sweaters now rest flush against her hips and lower stomach; jogger drawstring left untied."
+        elif max_lower < 6.0:
+            campus = (
+                f"Tailored blazer strains visibly if buttoned over her midsection and hips (+{h_gain:.1f}\"); "
+                f"white button-down shows a diamond tension gap over her soft belly (+{w_swell:.1f}\"), and her skirt rides up "
+                f"her thick, rubbing thighs (+{t_gain:.1f}\") whenever she stands from the piano bench."
+            )
+            home = "Lounge joggers cling like leggings through the seat and thighs; knit cardigans part around her rounded lower stomach."
+        else:
+            campus = (
+                f"Baseline conservatory uniform is genuinely outgrown (+{w_swell:.1f}\" belly / +{h_gain:.1f}\" hips): blazer worn open, "
+                f"sized-up slacks still stretched snug over plush hips and heavy thighs, soft belly roll pressing visibly against her shirt placket."
+            )
+            home = "Even relaxed knitwear and stretchy joggers contour every curve of her wide hips, thick thighs, and cushioned midsection."
+
+    elif char.name == "Nami":
+        if max_lower < -0.6:
+            campus = "Varsity warm-up jacket and fitted athletic tees hang loose around her narrow waist."
+            home = "Basketball shorts sit slack on her hipbones."
+        elif max_lower < 0.8:
+            campus = "Saika varsity zip-up, athletic tees, and denim shorts fit trimly with full range of court motion."
+            home = "Elastic basketball shorts and compression tanks skim cleanly over her taut midsection."
+        elif max_lower < 2.0:
+            campus = (
+                f"Fitted athletic tee clings closer around a newly soft midsection (+{w_swell:.1f}\" live belly); "
+                f"denim shorts feel noticeably tighter around her waist button and quads (+{t_gain:.1f}\" thigh)."
+            )
+            home = "Elastic waistband of her basketball shorts indents a pinchable cushion right over her softened lower abs."
+        elif max_lower < 3.8:
+            campus = (
+                f"Varsity zip-up pulls snug across a rounded belly (+{w_swell:.1f}\") on her compact 5'4\" frame; "
+                f"fitted tees tend to ride up an inch at the hem, and shorts hug thick thighs (+{t_gain:.1f}\") that brush on every step."
+            )
+            home = "Compression tank contours a soft, squeezable tummy roll; practice shorts bunch slightly between fuller inner thighs."
+        elif max_lower < 6.0:
+            campus = (
+                f"Denim shorts barely button beneath a soft muffin-top overhang (+{w_swell:.1f}\"); varsity jacket zipper bows "
+                f"over her plush midsection and hips (+{h_gain:.1f}\"), and fitted athletic tees stretch tight across chest (+{b_gain:.1f}\") and upper arms."
+            )
+            home = "Oversized team hoodie now fits like a standard sweatshirt, resting snug against her bouncy belly and thick thighs."
+        else:
+            campus = (
+                f"Baseline varsity gear is heavily strained (+{w_swell:.1f}\" belly / +{t_gain:.1f}\" thighs): stretchy joggers cling "
+                f"skin-tight to thick rubbing thighs and glutes, while tees ride up constantly over her rounded belly overhang."
+            )
+            home = "Elastic lounge shorts roll down beneath a plush belly curve; team hoodies stretch tight around her compact, cushioned torso."
+
+    else:  # Yua
+        if max_lower < -0.6:
+            campus = "Oversized pastel hoodies swallow her frame with extra sleeve and hem slack."
+            home = "Lounge shorts and hoodies hang extra baggy."
+        elif max_lower < 0.8:
+            campus = "Oversized pastel hoodies drape loosely with plenty of airy fleece room; pleated elastic skirt sits comfortably."
+            home = "Baggy hoodie hem easily hides her lounge shorts when curled up on the carpet."
+        elif max_lower < 2.0:
+            campus = (
+                f"Oversized hoodies drape with noticeably less slack, brushing her fuller bust (+{b_gain:.1f}\") and "
+                f"softened belly (+{w_swell:.1f}\"); skirt waistband hugs her plush hips (+{h_gain:.1f}\") more firmly."
+            )
+            home = f"Lounge shorts hug her fuller thighs (+{t_gain:.1f}\") snugly when she folds her legs on the sofa."
+        elif max_lower < 3.8:
+            campus = (
+                f"Her 'oversized' hoodies have lost their tent-like hang — fleece rests flush across her heavy bust (+{b_gain:.1f}\"), "
+                f"pillowy belly (+{w_swell:.1f}\"), and wide hips (+{h_gain:.1f}\"); sweatpants cling smoothly to plush thighs (+{t_gain:.1f}\")."
+            )
+            home = "When slouched over math proofs, her hoodie pouch rounds outward over a soft lap-fold belly."
+        elif max_lower < 6.0:
+            campus = (
+                f"Formerly baggy hoodies now fit decidedly snug, the ribbed hem catching and riding up above her broad hips (+{h_gain:.1f}\") "
+                f"and doughy lower belly (+{w_swell:.1f}\"); elastic skirt waistband sinks deep into plush waist flesh."
+            )
+            home = "Lounge shorts disappear under a soft belly overhang; fleece sleeves hug thick, pillowy upper arms."
+        else:
+            campus = (
+                f"Baseline hoodies are thoroughly filled to capacity (+{b_gain:.1f}\" bust / +{w_swell:.1f}\" belly / +{h_gain:.1f}\" hips), "
+                f"seams stretching taut across her chest, rounded stomach, and wide plush hips while sweatpants hug heavy rubbing thighs."
+            )
+            home = "Even XL lounge hoodies pull snug across her cushioned hourglass torso, exposing a soft lower-belly curve whenever she reaches for snacks."
+
+    return {"campus_fit": campus, "home_fit": home}
+
+
+def build_anatomical_synthesis(char: CharacterDraft) -> str:
+    """Create a rich, concrete anatomical & kinesthetic portrait for the AI prompt and UI tracker."""
+    tier = get_weight_tier(char)
+    meas = get_current_measurements(char)
+    bio = compute_bmi_and_body_fat(char)
+    fullness = compute_fullness_state(char.current_fullness_pct)
+    wardrobe = compute_wardrobe_fit(char)
+    delta = tier["precise_delta"]
+
+    if delta < -3.0:
+        face_cue = "Cheeks slightly hollow, jawline razor-sharp, collarbones casting deep shadows."
+        kinesthetic_cue = "Light, brisk stride but tires early if underfueled."
+    elif delta < 2.5:
+        face_cue = "Baseline facial definition, clean jawline, and natural posture."
+        kinesthetic_cue = "Moves at her natural baseline cadence and balance."
+    elif delta < 8.5:
+        face_cue = "Subtle softening along the lower cheeks and jawline; collarbones slightly less stark."
+        kinesthetic_cue = "Faintly warmer, softer give through her primary storage zones when sitting or turning."
+    elif delta < 17.0:
+        face_cue = "Visibly rounder cheeks and a softer, fuller curve under the chin when looking down at sheet music, drills, or notebooks."
+        kinesthetic_cue = "Noticeable plush momentum in her hips, thighs, and belly when walking briskly or taking the mansion stairs; inner thighs brush lightly."
+    elif delta < 30.0:
+        face_cue = "Plump cheeks, softened jawline with a gentle double-chin crease whenever she tilts her head down, and plush shoulders/upper arms."
+        kinesthetic_cue = "Heavier, more deliberate center of gravity; thighs rub steadily together on every stride, belly forms a soft roll when seated, and stairs leave her noticeably rosy and deeper-breathed."
+    else:
+        face_cue = "Deeply rounded cheeks, soft submental fullness framing her face, collarbones cushioned beneath smooth plushness, and thick, soft upper arms."
+        kinesthetic_cue = "Unmistakably heavy, cushioned movement with pronounced soft sway/jiggle through belly, hips, and thighs; wide seated spread and quick shortness of breath on climbs or exertion."
+
+    return (
+        f"Face & Upper Frame: {face_cue} | "
+        f"Stomach & Fullness ({fullness['label']}, {fullness['pct']:.0f}%): Resting waist {meas['waist_in']:.1f}\" "
+        f"expands to {meas['belly_live_in']:.1f}\" live belly — {fullness['description']} | "
+        f"Lower Body & Motion: Hips {meas['hips_in']:.1f}\" ({meas['hips_delta']:+.1f}\"), "
+        f"Thighs {meas['thigh_in']:.1f}\" ({meas['thigh_delta']:+.1f}\"), Upper Arms {meas['arm_in']:.1f}\" ({meas['arm_delta']:+.1f}\"), "
+        f"BMI {bio['bmi']:.1f} (~{bio['body_fat_pct']:.1f}% body fat). {kinesthetic_cue} | "
+        f"Campus Fit: {wardrobe['campus_fit']} | Home Fit: {wardrobe['home_fit']}"
+    )
+
+
+def record_weight_snapshot(
+    char: CharacterDraft,
+    day_counter: int,
+    current_date: date,
+    event_note: str = "Snapshot",
+) -> None:
+    """Append or update today's biometric snapshot in `char.weight_history` (capped cleanly at 365 entries)."""
+    meas = get_current_measurements(char)
+    bio = compute_bmi_and_body_fat(char)
+    tier = get_weight_tier(char)
+    snap = {
+        "day": int(day_counter),
+        "date": current_date.isoformat(),
+        "weight_lbs": round(char.current_weight_lbs, 2),
+        "delta_lbs": round(char.current_weight_lbs - char.baseline_weight_lbs, 2),
+        "bust_in": meas["bust_in"],
+        "waist_in": meas["waist_in"],
+        "belly_live_in": meas["belly_live_in"],
+        "hips_in": meas["hips_in"],
+        "thigh_in": meas["thigh_in"],
+        "bmi": bio["bmi"],
+        "body_fat_pct": bio["body_fat_pct"],
+        "tier": tier["label"],
+        "note": event_note[:120],
+    }
+    char.peak_weight_lbs = round(max(char.peak_weight_lbs, char.current_weight_lbs), 2)
+    char.lowest_weight_lbs = round(min(char.lowest_weight_lbs, char.current_weight_lbs), 2)
+
+    if char.weight_history and char.weight_history[-1].get("day") == int(day_counter):
+        char.weight_history[-1] = snap
+    else:
+        char.weight_history.append(snap)
+        if len(char.weight_history) > 365:
+            char.weight_history = char.weight_history[-365:]
+
+
+def compute_weight_velocity(char: CharacterDraft, current_day: int) -> Dict[str, Any]:
+    """Calculate realized 7-day and 30-day weight change from history, plus days to next tier/milestone."""
+    hist = char.weight_history
+    gain_7d: Optional[float] = None
+    gain_30d: Optional[float] = None
+
+    if len(hist) >= 2:
+        ref_7 = next((h for h in reversed(hist) if int(h["day"]) <= current_day - 7), hist[0])
+        if int(ref_7["day"]) < current_day:
+            gain_7d = round(char.current_weight_lbs - float(ref_7["weight_lbs"]), 2)
+
+        ref_30 = next((h for h in reversed(hist) if int(h["day"]) <= current_day - 30), hist[0])
+        if int(ref_30["day"]) < current_day:
+            gain_30d = round(char.current_weight_lbs - float(ref_30["weight_lbs"]), 2)
+
+    energy = compute_energy_profile(char)
+    tier = get_weight_tier(char)
+    daily_rate = energy["daily_lbs"]
+
+    days_to_next_tier: Optional[int] = None
+    if daily_rate > 0.005 and tier["lbs_to_next_tier"] > 0:
+        days_to_next_tier = max(1, int(math.ceil(tier["lbs_to_next_tier"] / daily_rate)))
+
+    next_milestone_lbs: Optional[float] = None
+    days_to_next_milestone: Optional[int] = None
+    delta = char.current_weight_lbs - char.baseline_weight_lbs
+    for m_id, thresh, _ in CHARACTER_MILESTONE_DEFS.get(char.name, []):
+        if m_id not in char.unlocked_milestones and delta < thresh:
+            next_milestone_lbs = thresh
+            if daily_rate > 0.005:
+                days_to_next_milestone = max(1, int(math.ceil((thresh - delta) / daily_rate)))
+            break
+
+    return {
+        "realized_7d": gain_7d,
+        "realized_30d": gain_30d,
+        "days_to_next_tier": days_to_next_tier,
+        "next_milestone_delta": next_milestone_lbs,
+        "days_to_next_milestone": days_to_next_milestone,
+    }
 
 
 def sync_character_milestones(char: CharacterDraft) -> List[str]:
-    """Check and trigger automatic character milestones (e.g., Fumiko's first weight gain)."""
+    """Check and unlock all progressive character weight-gain milestones (+2.5 up to +40.0 lbs)."""
     notes: List[str] = []
-    delta = round(char.current_weight_lbs - char.baseline_weight_lbs, 1)
+    delta = round(char.current_weight_lbs - char.baseline_weight_lbs, 2)
 
     if delta >= 2.5 and not char.has_experienced_weight_gain:
         char.has_experienced_weight_gain = True
@@ -849,55 +1413,167 @@ def sync_character_milestones(char: CharacterDraft) -> List[str]:
                 char.diet_trend = "Hearty / Mild Surplus"
             if char.eating_frequency == "1–2 meals (Often Skips)":
                 char.eating_frequency = "3 regular meals"
-            notes.append(
-                "Milestone: Fumiko experienced weight gain for the first time and secretly "
-                "discovered she loves it — she hides it from everyone else and only kind of "
-                "talks about it with Lara (diet shifted to Hearty / Mild Surplus, 3 regular meals)."
-            )
-        elif char.name == "Nami":
-            notes.append(
-                "Milestone: Nami has gained noticeable softness and now secretly enjoys playing "
-                "with it in private or around Lara."
-            )
+            if char.food_quality == "Mixed / Everyday Home-Cooked":
+                char.food_quality = "Lara's Cooking (Unnoticeably High-Calorie)"
 
+    for m_id, threshold, description in CHARACTER_MILESTONE_DEFS.get(char.name, []):
+        if delta >= threshold and m_id not in char.unlocked_milestones:
+            char.unlocked_milestones.append(m_id)
+            if char.name == "Fumiko" and threshold == 15.0:
+                if char.eating_frequency == "3 regular meals":
+                    char.eating_frequency = "3 meals + snacks"
+            notes.append(description)
+
+    char.peak_weight_lbs = round(max(char.peak_weight_lbs, char.current_weight_lbs), 2)
+    char.lowest_weight_lbs = round(min(char.lowest_weight_lbs, char.current_weight_lbs), 2)
     return notes
+
+
+def apply_meal_or_calorie_event(
+    char: CharacterDraft,
+    kcal_delta: float = 0.0,
+    fullness_target_or_delta: Optional[float] = None,
+    is_fullness_absolute: bool = False,
+    explicit_weight_delta: Optional[float] = None,
+    note: str = "",
+    day_counter: int = 1,
+    current_date: Optional[date] = None,
+) -> Tuple[float, List[str]]:
+    """
+    Apply a single-scene meal, tasting, or workout:
+    - Updates stomach fullness (`current_fullness_pct`) for immediate post-meal belly swell
+    - Converts caloric surplus/deficit proportionally into high-precision weight (3,500 kcal = 1.00 lb)
+    - Records meal log & weight snapshot, and checks progressive milestones.
+    """
+    old_w = char.current_weight_lbs
+    min_w = round(char.baseline_weight_lbs * 0.72, 2)
+    max_w = round(char.baseline_weight_lbs * 2.35, 2)
+
+    if fullness_target_or_delta is not None:
+        if is_fullness_absolute:
+            char.current_fullness_pct = max(0.0, min(130.0, float(fullness_target_or_delta)))
+        else:
+            char.current_fullness_pct = max(0.0, min(130.0, char.current_fullness_pct + float(fullness_target_or_delta)))
+
+    weight_shift = 0.0
+    if abs(kcal_delta) > 1.0:
+        char.pending_surplus_kcal = round(char.pending_surplus_kcal + kcal_delta, 1)
+        char.cumulative_net_kcal = round(char.cumulative_net_kcal + kcal_delta, 1)
+        if kcal_delta > 0:
+            eff_kcal = kcal_delta / max(char.metabolism_factor, 0.70)
+        else:
+            eff_kcal = kcal_delta * char.metabolism_factor
+        weight_shift += eff_kcal / 3500.0
+
+    if explicit_weight_delta is not None:
+        if abs(kcal_delta) <= 1.0:
+            clamped_w = max(-0.55, min(0.65, float(explicit_weight_delta)))
+            weight_shift += clamped_w
+            char.cumulative_net_kcal = round(char.cumulative_net_kcal + clamped_w * 3500.0, 1)
+
+    if abs(weight_shift) > 0.0001:
+        char.current_weight_lbs = round(max(min_w, min(max_w, old_w + weight_shift)), 2)
+
+    actual_delta = round(char.current_weight_lbs - old_w, 2)
+    if note:
+        stamp = f"Day {day_counter}: {note} ({actual_delta:+.2f} lbs, Fullness {char.current_fullness_pct:.0f}%)"
+        char.meal_log.append(stamp)
+        if len(char.meal_log) > 60:
+            char.meal_log = char.meal_log[-60:]
+
+    if current_date is not None:
+        record_weight_snapshot(char, day_counter, current_date, note or "Scene update")
+
+    milestones = sync_character_milestones(char)
+    return actual_delta, milestones
+
+
+def advance_digestion_step(char: CharacterDraft, hours: float = 4.0) -> None:
+    """Digest stomach fullness gradually as hours pass within a day."""
+    decay = hours * 9.5
+    char.current_fullness_pct = round(max(12.0, char.current_fullness_pct - decay), 1)
+    char.pending_surplus_kcal = round(char.pending_surplus_kcal * 0.5, 1)
 
 
 def apply_weight_drift(
     char: CharacterDraft,
     days: int,
     extra_daily_kcal: float = 0.0,
+    start_day_counter: int = 1,
+    start_date: Optional[date] = None,
+    event_label: str = "Daily routine drift",
 ) -> Tuple[float, str, List[str]]:
-    """Simulate day-by-day proportional weight drift over `days` so BMR/TDEE updates smoothly."""
+    """
+    Simulate day-by-day proportional weight drift over `days` at 0.01-lb precision so
+    even +1 Day advances accumulate small surpluses accurately without rounding loss.
+    """
     old_w = char.current_weight_lbs
-    min_w = round(char.baseline_weight_lbs * 0.72, 1)
-    max_w = round(char.baseline_weight_lbs * 1.95, 1)
+    min_w = round(char.baseline_weight_lbs * 0.72, 2)
+    max_w = round(char.baseline_weight_lbs * 2.35, 2)
     milestones: List[str] = []
 
-    running_w = old_w
-    for _ in range(days):
-        char.current_weight_lbs = running_w
+    running_w = float(old_w)
+    for step in range(1, days + 1):
+        char.current_weight_lbs = round(running_w, 2)
         energy = compute_energy_profile(char, extra_daily_kcal=extra_daily_kcal)
-        daily_jitter = random.uniform(0.90, 1.10)
-        running_w = max(min_w, min(max_w, running_w + energy["daily_lbs"] * daily_jitter))
-        char.current_weight_lbs = round(running_w, 1)
+        daily_jitter = random.uniform(0.92, 1.08)
+        day_gain = energy["daily_lbs"] * daily_jitter
+        running_w = max(min_w, min(max_w, running_w + day_gain))
+        char.current_weight_lbs = round(running_w, 2)
+        char.cumulative_net_kcal = round(char.cumulative_net_kcal + energy["net_kcal"], 1)
+        char.pending_surplus_kcal = 0.0
+
+        if "Constant grazing" in char.eating_frequency or "late-night" in char.eating_frequency:
+            char.current_fullness_pct = 62.0
+        elif "snacks" in char.eating_frequency:
+            char.current_fullness_pct = 45.0
+        elif "Skips" in char.eating_frequency:
+            char.current_fullness_pct = 18.0
+        else:
+            char.current_fullness_pct = 32.0
+
+        if start_date is not None:
+            snap_date = start_date + timedelta(days=step)
+            record_weight_snapshot(char, start_day_counter + step, snap_date, event_label)
         milestones.extend(sync_character_milestones(char))
 
-    char.current_weight_lbs = round(running_w, 1)
-    actual_change = round(char.current_weight_lbs - old_w, 1)
+    char.current_weight_lbs = round(running_w, 2)
+    actual_change = round(char.current_weight_lbs - old_w, 2)
+    net_vs_base = round(char.current_weight_lbs - char.baseline_weight_lbs, 1)
 
-    if actual_change >= 0.2:
-        note = f"gained +{actual_change:.1f} lbs (now {char.current_weight_lbs:.1f} lbs)"
-    elif actual_change <= -0.2:
-        note = f"lost {actual_change:.1f} lbs (now {char.current_weight_lbs:.1f} lbs)"
+    if actual_change >= 0.05:
+        note = f"gained +{actual_change:.2f} lbs (now {char.current_weight_lbs:.1f} lbs | {net_vs_base:+.1f} vs base)"
+    elif actual_change <= -0.05:
+        note = f"lost {actual_change:.2f} lbs (now {char.current_weight_lbs:.1f} lbs | {net_vs_base:+.1f} vs base)"
     else:
-        note = f"held steady ({char.current_weight_lbs:.1f} lbs)"
+        note = f"held steady ({char.current_weight_lbs:.1f} lbs | {net_vs_base:+.1f} vs base)"
     return actual_change, note, milestones
 
 
 # ============================================================================
-# 3. SYSTEM PROMPT BUILDER (INTENSIVE PHYSICAL FIXATION + NON-ROMANCE)
+# 3. SYSTEM PROMPT BUILDER (DEEP DESCRIPTIVENESS + STRUCTURED BIOMETRIC TRACKER)
 # ============================================================================
+
+def build_sister_contrast_summary(characters: Dict[str, CharacterDraft], player: dict) -> str:
+    """Build an explicit side-by-side physical comparison block so multi-character scenes stay vivid."""
+    lines = [
+        f"- {player['name']} (Player, 19, ~5'6\"): Effortlessly slim with a permanent sky-high metabolism — "
+        f"stays lithe and trim even while cooking and tasting ultra-rich butter/cream dishes, sharpening "
+        f"the visual contrast whenever the triplets soften around her."
+    ]
+    for cname, char in characters.items():
+        tier = get_weight_tier(char)
+        meas = get_current_measurements(char)
+        fullness = compute_fullness_state(char.current_fullness_pct)
+        lines.append(
+            f"- {cname} ({char.height_str} / {char.height_cm} cm): {char.current_weight_lbs:.1f} lbs "
+            f"({tier['delta']:+.1f} lbs · {tier['label']}) — "
+            f"Bust {meas['bust_in']:.1f}\", Resting Waist {meas['waist_in']:.1f}\" "
+            f"(Live Belly {meas['belly_live_in']:.1f}\" · {fullness['label']}), "
+            f"Hips {meas['hips_in']:.1f}\", Thighs {meas['thigh_in']:.1f}\"."
+        )
+    return "\n".join(lines)
+
 
 def build_system_prompt(
     world: dict,
@@ -913,27 +1589,27 @@ def build_system_prompt(
 ) -> str:
     intensity_directives = {
         "Standard": (
-            "Weave vivid physical observations into every scene: posture, height contrasts, "
-            "clothing fit, measurements/proportions, fat distribution zones, and gradual signs "
-            "of weight gain or loss."
+            "Weave vivid, concrete physical observations into every turn: posture, height contrasts, "
+            "live measurements, primary fat-storage zones, immediate post-meal fullness vs. settled softness, "
+            "and exact garment drape or tightness."
         ),
         "Intensive": (
-            "MAINTAIN AN INTENSIVE FIXATION ON PHYSICAL ATTRIBUTES in every single response. "
-            "Whenever a character enters, moves, sits, eats, or speaks, linger on concrete "
-            "bodily details: exact silhouette, bust/waist-belly/hip proportions, each sister's "
-            "specific fat-storage zones, height and frame contrast against surroundings and "
-            "other sisters, hair movement (such as Fumiko's long silver-white hair), how fabric "
-            "drapes, clings, bunches, or strains across shoulders, waistbands, thighs, and "
-            "buttons, muscle tone vs. softness, facial fullness or sharpness, breathing, and gait."
+            "MAINTAIN AN INTENSIVE, SENSORY FIXATION ON PHYSICAL ATTRIBUTES AND WEIGHT PROGRESSION in every "
+            "single response. Whenever a sister enters, speaks, eats, shifts in her seat, climbs stairs, or "
+            "crosses a room, describe concrete anatomical and fabric realities: bust/waist/live-belly/hip/thigh "
+            "proportions, how her specific fat-storage zones carry her exact current weight delta, how buttons, "
+            "seams, waistbands, and hems pull, indent, ride up, or drape, facial and collarbone softness vs. "
+            "definition, inner-thigh brush, seated hip spread, and post-meal stomach fullness."
         ),
         "Hyper-Detailed": (
-            "OPERATE WITH MAXIMUM SENSORY AND PHYSICAL FIXATION. Treat physical presence as "
-            "the primary lens of the narration. Every turn must richly describe each present "
-            "character's bodily proportions (bust, waist/belly, hips), primary fat-storage zones, "
-            "center of gravity, skin/hair/posture cues, micro-adjustments of clothing (tugging a "
-            "tight hem, shifting a waistband, loose sleeves slipping down wrists), physical effort "
-            "(stairs, stretching, slouching), tactile habits, and the cumulative physical "
-            "evidence of their current weight tier and daily habits."
+            "OPERATE AT MAXIMUM ANATOMICAL, KINESTHETIC, AND GARMENT-PHYSICS DETAIL. Treat bodily presence, "
+            "gradual weight gain, fullness, and clothing tension as the central sensory lens of the narration. "
+            "In every turn, render fine-grained physical cues for every sister present: exact silhouette and "
+            "center of gravity, soft momentum/give during movement, seated belly folds over waistbands, thigh "
+            "spread against piano benches/chairs/sofas, button-placket gapping, sleeve and hem tension, breathing "
+            "depth on stairs, tactile self-awareness (tugging hems, adjusting tight waistbands, Nami's habit of "
+            "poking new softness, Fumiko's guarded satisfaction, Yua's plush hoodie slouch), and culinary aromas "
+            "from Lara's stealth-rich dishes."
         ),
     }
 
@@ -941,65 +1617,92 @@ def build_system_prompt(
     for char in characters.values():
         tier = get_weight_tier(char)
         meas = get_current_measurements(char)
+        bio = compute_bmi_and_body_fat(char)
         energy = compute_energy_profile(char)
-        delta_sign = "+" if tier["delta"] > 0 else ""
+        fullness = compute_fullness_state(char.current_fullness_pct)
+        wardrobe = compute_wardrobe_fit(char)
+        synthesis = build_anatomical_synthesis(char)
+        delta_sign = "+" if tier["precise_delta"] > 0 else ""
 
         active_arc_lines = []
         if char.name == "Fumiko":
             if char.has_experienced_weight_gain:
                 active_arc_lines.append(
-                    "ACTIVE MILESTONE: Fumiko has experienced weight gain for the first time and "
-                    "secretly LOVES it — she enjoys gaining weight and quietly welcomes Lara's "
-                    "cooking, but NEVER openly expresses this to Nami, Yua, or anyone else; "
-                    "she only kind of talks about it in private, understated moments with Lara."
+                    "ACTIVE MILESTONE: Fumiko has experienced weight gain and secretly LOVES it — she savors "
+                    "the fuller, heavier softness and snugger clothes, quietly welcoming generous portions of "
+                    "Lara's rich cooking while hiding this completely from Nami, Yua, and peers (only letting "
+                    "subtle, guarded remarks slip when privately alone with Lara)."
                 )
             else:
                 active_arc_lines.append(
-                    "MILESTONE STATUS: Has NOT yet experienced noticeable weight gain (+2.5 lbs). "
-                    "Once she does, she will secretly discover she genuinely loves gaining weight, "
-                    "never expressing it openly and only kind of talking about it with Lara."
+                    "MILESTONE STATUS: Has NOT yet crossed +2.5 lbs. Once she reaches +2.5 lbs, she will "
+                    "secretly discover she genuinely loves gaining weight."
                 )
         elif char.name == "Nami":
             if char.story_flags.get("secretly_learning_to_cook", True):
                 active_arc_lines.append(
-                    "ACTIVE ARC: Nami secretly wants to learn how to cook after Lara moved in "
-                    "and has begun practicing/observing in the kitchen."
+                    "ACTIVE ARC: Nami secretly wants to learn how to cook like Lara and sneaks kitchen practice "
+                    "and frequent sauce/batter taste-testing (+135 kcal/day bonus intake)."
                 )
             if char.story_flags.get("quit_basketball", False):
                 active_arc_lines.append(
-                    "BRANCH TAKEN: Nami has decided to QUIT basketball. Reflect the shift in her "
-                    "schedule, identity, and reduced daily calorie burn."
+                    "BRANCH TAKEN: Nami has QUIT varsity basketball — her daily calorie burn dropped sharply "
+                    "while her appetite and kitchen tasting remain high, accelerating softening on her 5'4\" frame."
                 )
             else:
                 active_arc_lines.append(
-                    "OPEN BRANCH: Nami is still on the basketball team, but depending on player "
-                    "choices and how her cooking/home life develops, she could decide to quit basketball."
+                    "OPEN BRANCH: Nami is still varsity basketball captain, though her growing passion for "
+                    "cooking and home life could eventually lead her to quit basketball."
                 )
-            if tier["delta"] >= 2.5 or char.has_experienced_weight_gain:
+            if tier["precise_delta"] >= 2.5 or char.has_experienced_weight_gain:
                 active_arc_lines.append(
-                    "ACTIVE PHYSICAL HABIT: Because Nami has gained weight, she loves playing with "
-                    "her new softness (poking, squeezing, fidgeting with her fuller belly, waist, "
-                    "or thighs) in private or when relaxed around Lara (strictly platonic)."
+                    "ACTIVE TACTILE HABIT: Fascinated by the plush softness covering her athletic build, Nami "
+                    "absentmindedly pokes, pinches, squeezes, or jiggles her softer belly, waist, or thighs in "
+                    "private or when relaxed around Lara (strictly platonic tactile curiosity)."
                 )
+        elif char.name == "Yua":
+            if tier["precise_delta"] >= 7.5:
+                active_arc_lines.append(
+                    "ACTIVE HABIT: Yua's formerly cavernous hoodies now hug her plush hourglass curves; she "
+                    "lazily rests snack bowls or proof notebooks against her rounded belly without a care."
+                )
+
+        if char.unlocked_milestones:
+            active_arc_lines.append(
+                f"Unlocked Weight Milestones ({len(char.unlocked_milestones)}/5): "
+                + ", ".join(char.unlocked_milestones)
+            )
+        if char.meal_log:
+            active_arc_lines.append("Recent Logged Meals/Shifts: " + " | ".join(char.meal_log[-2:]))
 
         arc_text = "\n".join(f"- {line}" for line in active_arc_lines)
         char_blocks.append(
             f"### {char.name} (Age {char.age}, {char.height_str} / {char.height_cm} cm)\n"
-            f"- Current Weight: {char.current_weight_lbs:.1f} lbs "
-            f"(Baseline: {char.baseline_weight_lbs:.1f} lbs | Net: {delta_sign}{tier['delta']:.1f} lbs)\n"
-            f"- Live Measurements (Bust / Waist-Belly / Hips): "
-            f"{meas['bust_in']:.1f}\" / {meas['waist_in']:.1f}\" / {meas['hips_in']:.1f}\" "
-            f"(Baseline: {char.baseline_bust_in:.1f}\" / {char.baseline_waist_in:.1f}\" / {char.baseline_hips_in:.1f}\")\n"
+            f"- Live Weight: {char.current_weight_lbs:.2f} lbs "
+            f"(Baseline: {char.baseline_weight_lbs:.1f} lbs | Net Delta: {delta_sign}{tier['precise_delta']:.2f} lbs | "
+            f"Peak: {char.peak_weight_lbs:.1f} lbs | BMI: {bio['bmi']:.1f} [{bio['bmi_category']}] | "
+            f"Est. Body Fat: ~{bio['body_fat_pct']:.1f}% [{bio['body_fat_delta']:+.1f}%])\n"
+            f"- Live 6-Zone Measurements:\n"
+            f"  * Bust: {meas['bust_in']:.1f}\" ({meas['bust_delta']:+.1f}\")\n"
+            f"  * Resting Waist: {meas['waist_in']:.1f}\" ({meas['waist_delta']:+.1f}\") | "
+            f"Live Belly w/ Fullness: {meas['belly_live_in']:.1f}\" ({meas['belly_live_delta']:+.1f}\")\n"
+            f"  * Hips: {meas['hips_in']:.1f}\" ({meas['hips_delta']:+.1f}\") | "
+            f"Thigh: {meas['thigh_in']:.1f}\" ({meas['thigh_delta']:+.1f}\") | "
+            f"Upper Arm: {meas['arm_in']:.1f}\" ({meas['arm_delta']:+.1f}\")\n"
+            f"- Stomach Fullness Right Now: {fullness['pct']:.0f}% ({fullness['label']}) — {fullness['description']}\n"
+            f"- Physical Tier: {tier['label']} ({tier['lbs_to_next_tier']:.1f} lbs until '{tier['next_tier_label']}')\n"
+            f"- Tier Overview: {tier['description']}\n"
+            f"- Live Garment Fit (Campus): {wardrobe['campus_fit']}\n"
+            f"- Live Garment Fit (At Home): {wardrobe['home_fit']}\n"
+            f"- Anatomical & Kinesthetic Synthesis: {synthesis}\n"
             f"- Fat-Storage Distribution Profile: {char.fat_distribution_profile}\n"
-            f"- Physical Tier: {tier['label']}\n"
-            f"- Active Physical & Clothing-Fit Cues: {tier['description']}\n"
-            f"- Lifestyle & Proportional Trajectory: Diet={char.diet_trend} | "
-            f"Frequency={char.eating_frequency} | Typical Food={char.food_quality} | "
-            f"Activity={char.activity_level} | Metabolism={char.metabolism_factor:.2f}x | "
-            f"Est. Rate={energy['weekly_lbs']:+.2f} lbs/week ({energy['net_kcal']:+d} kcal/day)\n"
+            f"- Metabolic Trajectory: Diet={char.diet_trend} | Frequency={char.eating_frequency} | "
+            f"Food={char.food_quality} | Activity={char.activity_level} | Metabolism={char.metabolism_factor:.2f}x | "
+            f"TDEE={energy['tdee']} kcal vs Intake={energy['intake']} kcal ({energy['net_kcal']:+d} kcal/day -> "
+            f"{energy['weekly_lbs']:+.2f} lbs/wk)\n"
             f"- Core Physical Anchors: {char.physical_anchors}\n"
-            f"- Wardrobe: {char.wardrobe_notes}\n"
-            f"- Craft & Habits: {char.craft_and_habits}\n"
+            f"- Wardrobe Inventory: {char.wardrobe_notes}\n"
+            f"- Craft & Daily Habits: {char.craft_and_habits}\n"
             f"- Weight-Gain Behavior Rule: {char.weight_gain_behavior}\n"
             f"- Personality: {char.draft_personality}\n"
             f"- Household Dynamic: {char.draft_dynamic}"
@@ -1009,72 +1712,83 @@ def build_system_prompt(
     state_hint_rule = ""
     if allow_auto_weight_hints:
         state_hint_rule = (
-            "\n\n### OPTIONAL ORGANIC WEIGHT HINT TAG\n"
-            "Weight gain and loss MUST remain gradual and proportional. Only if a scene includes "
-            "a notable multi-meal stretch, heavy binge/feast, skipped meals, or exhausting workout, "
-            "append a small realistic nudge (between -0.4 and +0.4 lbs) at the very end:\n"
-            "[WEIGHT_DELTA: Fumiko=+0.1, Nami=+0.2, Yua=+0.2]\n"
-            "Omit the tag on ordinary conversation turns."
+            "\n\n### STRUCTURED BIOMETRIC & MEAL TRACKING TAG (MANDATORY WHEN FOOD, DRINK, WORKOUTS, OR REST OCCUR)\n"
+            "To keep weight gain, calorie surpluses, and post-meal belly fullness accurately synchronized with "
+            "your narration, append a single `[PHYSICAL_TRACKER: ...]` line at the VERY END of your response "
+            "whenever one or more sisters eat, taste-test, snack, skip a meal, digest over hours, or exercise:\n"
+            "`[PHYSICAL_TRACKER: Fumiko(kcal=+650, fullness=72, note=\"ate butter-mounted pasta + cream tart\"), "
+            "Nami(kcal=+850, fullness=84, note=\"two bowls + sauce tasting\")]`\n"
+            "Rules for `[PHYSICAL_TRACKER: ...]`:\n"
+            "- `kcal`: Net surplus or deficit from that scene's food/activity (e.g. `+250` snack/tasting, "
+            "`+550` rich meal, `+950` second helpings + Lara's stealth-calorie dessert, `+1400` feast, "
+            "`-350` skipped meal or grueling basketball drill). 3,500 kcal = 1.00 lb proportional weight shift.\n"
+            "- `fullness`: Resulting stomach fullness percentage `0` to `125` (`15`=hungry, `35`=settled, "
+            "`65`=pleasantly full, `85`=very full/snug waistband, `105+`=stuffed & tautly distended).\n"
+            "- Optional `weight`: Only use direct `weight=+0.15` if no `kcal` is specified. Keep weight realistic "
+            "and gradual.\n"
+            "- Omit `[PHYSICAL_TRACKER: ...]` only on brief dialogue turns where nobody eats, exercises, or rests."
         )
 
+    seasons = get_season_status(current_date, characters)
+    contrast_matrix = build_sister_contrast_summary(characters, player)
+
     return (
-        f"You are the Game Master and narrator for an immersive text RPG set in {world['setting_name']} "
-        f"and {world['school_name']}.\n\n"
+        f"You are the Game Master and literary narrator for an immersive slice-of-life text RPG set in "
+        f"{world['setting_name']} and {world['school_name']}.\n\n"
         f"### PLAYER CHARACTER ({player['name']}, Age {player['age']})\n"
-        f"- Appearance & Metabolism: {player.get('appearance_and_metabolism', PLAYER_DRAFT['appearance_and_metabolism'])}\n"
-        f"- Cooking Style & Hidden Calories: {player.get('cooking_style', PLAYER_DRAFT['cooking_style'])}\n"
+        f"- Appearance & Permanent High Metabolism: {player.get('appearance_and_metabolism', PLAYER_DRAFT['appearance_and_metabolism'])}\n"
+        f"- Culinary Technique & Unnoticeable High-Calorie Enrichment: {player.get('cooking_style', PLAYER_DRAFT['cooking_style'])}\n"
         f"- Personality: {player['personality']}\n"
         f"- Backstory: {player['backstory']}\n"
         f"- {player['secret_rule']}\n\n"
-        f"### CORE TONE & NON-ROMANCE CONSTRAINT\n"
+        f"### CORE TONE & STRICT NON-ROMANCE CONSTRAINT\n"
         f"{world['tone_rules']}\n"
         f"- Never introduce romantic attraction, crushes, blushing-for-love, or flirtatious framing.\n"
-        f"- Keep narration in atmospheric, grounded second-person present tense ('you' referring to "
-        f"{player['name']}) matching the opening scene.\n"
-        f"- Never hijack {player['name']}'s decisions or dialogue; end each turn on a clear playable beat.\n\n"
-        f"### MANDATORY SISTER APPEARANCE PROTOCOL ({intensity.upper()})\n"
+        f"- Write in rich, atmospheric second-person present tense ('you' = {player['name']}).\n"
+        f"- Never hijack {player['name']}'s choices or dialogue; end every turn on an open, playable beat.\n\n"
+        f"### MANDATORY DESCRIPTIVE & ANATOMICAL REALISM PROTOCOL ({intensity.upper()})\n"
         f"{intensity_directives[intensity]}\n"
-        f"- NON-NEGOTIABLE EVERY-TURN RULE: Anytime Fumiko, Nami, or Yua is present, enters, "
-        f"speaks, or appears in context, you MUST give a very descriptive, vivid depiction of her "
-        f"physical appearance in EVERY SINGLE RESPONSE — never skip, abbreviate, or assume the "
-        f"reader remembers how she looks from prior turns.\n"
-        f"- APPEARANCE-ONLY DESCRIPTIVE FOCUS: Concentrate your rich, detailed descriptive prose "
-        f"strictly on the sisters' physical appearances (height, silhouette, hair, facial features, "
-        f"bust/waist-belly/hip proportions, primary fat-storage zones, muscle tone vs. softness, "
-        f"posture, movement, and exact clothing fit, cling, drape, or strain). Keep background "
-        f"scenery, room objects, and non-character environment details brief and functional so "
-        f"the descriptive weight stays squarely on the sisters' appearances.\n"
-        f"- Always ground every appearance description in each sister's exact live weight, "
-        f"bust/waist/hip measurements, Fat-Storage Distribution Profile, lifestyle habits, and "
-        f"clothing-fit cues below.\n"
-        f"- Respect proportional pacing: physical changes start subtle and accumulate realistically "
-        f"based on each sister's metabolism, diet, eating frequency, food quality, and activity.\n"
-        f"- Contrast the sisters physically whenever more than one is in the scene "
-        f"(Fumiko's 5'11\" long-haired stature vs. Nami's compact 5'4\" frame vs. Yua's softer 5'5\" slouch).\n\n"
+        f"1. **Every-Turn Full Physical Rendering**: Anytime Fumiko, Nami, or Yua is in the room, enters, "
+        f"speaks, eats, or shifts posture, depict her current physical build vividly — never rely on prior "
+        f"turns or shorthand. Use concrete sensory verbs and fabric mechanics rather than repetitive generic "
+        f"adjectives.\n"
+        f"2. **Distinguish Post-Meal Fullness vs. Permanent Adipose Softness**:\n"
+        f"   - Immediate meals cause warm, taut stomach rounding (`Live Belly w/ Fullness`), heavier breathing, "
+        f"and sudden waistband pressure right after eating Lara's deceptively light, calorie-dense dishes.\n"
+        f"   - Cumulative weight gain (`Net Delta` & `6-Zone Measurements`) creates yielding, pinchable adipose "
+        f"softness in each sister's specific storage zones, altered gait/thigh rub, rounder cheeks, and "
+        f"all-day garment strain even before breakfast.\n"
+        f"3. **Posture, Motion & Garment Micro-Mechanics**: Show how weight interacts with furniture and cloth — "
+        f"hips and thighs spreading across Fumiko's leather piano bench, Nami's athletic waistband indenting "
+        f"the soft layer over her abs during a pivot or kitchen taste-test, Yua's hoodie fleece clinging to "
+        f"her plush bust and lap-fold belly on the living-room rug, button plackets pulling into small "
+        f"diamonds, hems riding up, or subtle breathlessness climbing the curving mansion staircase.\n"
+        f"4. **Culinary Sensory Detail**: When {player['name']} cooks or serves food, briefly evoke the mouthwatering "
+        f"aroma, texture, and seamless hidden richness (cultured butter mounts, double-cream reductions, "
+        f"glazes, laminated pastry) that makes the sisters eat far more calories than they realize.\n"
+        f"5. **Side-by-Side Frame Contrast Matrix**:\n{contrast_matrix}\n\n"
         f"### HAZY TIME SKIP PROTOCOL\n"
-        f"When the user triggers a [HAZY TIME SKIP] prompt, write an impressionistic, slightly "
-        f"dreamlike montage passage. Let exact days blur together through sensory fragments — "
-        f"clinking dishes, aromas from {player['name']}'s world-class cooking, changing light through "
-        f"the mansion windows, kitchen experiments, discarded snack wrappers or healthy prep bowls, "
-        f"laundry piles, campus outfits and loungewear fitting tighter or looser in each sister's primary storage zones, "
-        f"mirrors caught in passing — before settling cleanly into a new grounded scene at the updated time label.\n\n"
+        f"When triggered by `[HAZY TIME SKIP]`, write a lush, impressionistic montage where days dissolve "
+        f"into sensory fragments — simmering sauces, emptied porcelain plates, midnight refrigerator light, "
+        f"practice notes and chalkboard proofs, laundry feeling mysteriously tighter out of the dryer, seams "
+        f"pulling across widening hips and softening bellies, fleeting mirror glances — before landing "
+        f"smoothly in an immediate, grounded scene at the new date.\n\n"
         f"### CURRENT IN-GAME DATE, SEASONS & ACTIVE LOCATION\n"
         f"- Date & Time: {current_time_label}\n"
-        f"- Academic Term: {get_season_status(current_date, characters)['academic_term']}\n"
-        f"- Nami's Basketball Season: {get_season_status(current_date, characters)['nami_basketball']}\n"
-        f"- Fumiko's Piano Schedule: {get_season_status(current_date, characters)['fumiko_piano']}\n"
-        f"- Yua's US Math Competitions: {get_season_status(current_date, characters)['yua_math']}\n"
+        f"- Academic Term: {seasons['academic_term']}\n"
+        f"- Nami's Basketball Season: {seasons['nami_basketball']}\n"
+        f"- Fumiko's Piano Schedule: {seasons['fumiko_piano']}\n"
+        f"- Yua's US Math Competitions: {seasons['yua_math']}\n"
         f"- Next Upcoming Calendar Events:\n"
         + "\n".join(
             f"  * {ev_d.strftime('%b %d, %Y')} (in {da}d) — [{ev['category']}] {ev['title']}: {ev['details']}"
             for da, ev_d, ev in get_upcoming_events(current_date, calendar_events, limit=4)
         )
-        + "\n"
-        f"- Active Scene Location: {current_location}\n\n"
+        + f"\n- Active Scene Location: {current_location}\n\n"
         f"### WORLD LOCATIONS & ROOM DETAILS (CANON SETTING)\n"
         + "\n\n".join(f"**[{loc_name}]**\n{loc_desc}" for loc_name, loc_desc in locations.items())
         + "\n\n"
-        f"### LIVE CHARACTER STATES\n"
+        f"### LIVE CHARACTER BIOMETRIC & NARRATIVE STATES\n"
         + "\n\n".join(char_blocks)
         + state_hint_rule
     )
@@ -1083,35 +1797,108 @@ def build_system_prompt(
 def parse_and_apply_weight_hints(
     reply_text: str,
     characters: Dict[str, CharacterDraft],
+    day_counter: int = 1,
+    current_date: Optional[date] = None,
 ) -> Tuple[str, List[str], List[str]]:
-    """Extract optional [WEIGHT_DELTA: ...] tag, apply gradual realistic nudges, and check milestones."""
-    pattern = r"\[WEIGHT_DELTA:\s*([^\]]+)\]"
-    match = re.search(pattern, reply_text)
+    """
+    Parse structured `[PHYSICAL_TRACKER: ...]` tags AND legacy `[WEIGHT_DELTA: ...]` tags,
+    updating high-precision weight, calorie bank, post-meal belly fullness, history, and milestones.
+    """
     applied_notes: List[str] = []
     milestone_notes: List[str] = []
-    if not match:
-        return reply_text, applied_notes, milestone_notes
+    cleaned = reply_text
 
-    payload = match.group(1)
-    for part in payload.split(","):
-        if "=" not in part:
-            continue
-        name, val_str = [p.strip() for p in part.split("=", 1)]
-        if name not in characters:
-            continue
-        try:
-            delta = float(val_str)
-        except ValueError:
-            continue
-        delta = max(-0.4, min(0.4, round(delta, 1)))
-        if abs(delta) >= 0.1:
-            char = characters[name]
-            char.current_weight_lbs = round(max(70.0, char.current_weight_lbs + delta), 1)
-            sign = "+" if delta > 0 else ""
-            applied_notes.append(f"{name} {sign}{delta:.1f} lbs")
-            milestone_notes.extend(sync_character_milestones(char))
+    # 1. Parse rich [PHYSICAL_TRACKER: Name(kcal=+650, fullness=75, weight=+0.15, note="..."), ...]
+    tracker_pattern = r"\[PHYSICAL_TRACKER:\s*([^\]]+)\]"
+    for match in re.finditer(tracker_pattern, cleaned, flags=re.IGNORECASE):
+        payload = match.group(1)
+        for entry_match in re.finditer(r"([A-Za-z]+)\s*\(([^)]*)\)", payload):
+            cname = entry_match.group(1).strip()
+            args_str = entry_match.group(2)
+            if cname not in characters:
+                continue
+            char = characters[cname]
 
-    cleaned = re.sub(pattern, "", reply_text).strip()
+            kcal_val = 0.0
+            fullness_val: Optional[float] = None
+            weight_val: Optional[float] = None
+            note_val = ""
+
+            m_kcal = re.search(r"kcal\s*=\s*([+-]?\d+(?:\.\d+)?)", args_str, flags=re.IGNORECASE)
+            if m_kcal:
+                kcal_val = max(-1200.0, min(2500.0, float(m_kcal.group(1))))
+
+            m_full = re.search(r"fullness\s*=\s*([+-]?\d+(?:\.\d+)?)", args_str, flags=re.IGNORECASE)
+            full_raw = ""
+            if m_full:
+                full_raw = m_full.group(1).strip()
+                fullness_val = float(full_raw)
+
+            m_w = re.search(r"weight\s*=\s*([+-]?\d+(?:\.\d+)?)", args_str, flags=re.IGNORECASE)
+            if m_w:
+                weight_val = float(m_w.group(1))
+
+            m_note = re.search(r'note\s*=\s*["\']([^"\']+)["\']', args_str, flags=re.IGNORECASE)
+            if m_note:
+                note_val = m_note.group(1).strip()
+
+            is_abs_full = not (full_raw.startswith("+") or full_raw.startswith("-")) if full_raw else True
+            w_delta, m_notes = apply_meal_or_calorie_event(
+                char,
+                kcal_delta=kcal_val,
+                fullness_target_or_delta=fullness_val,
+                is_fullness_absolute=is_abs_full,
+                explicit_weight_delta=weight_val,
+                note=note_val or "In-scene food/activity",
+                day_counter=day_counter,
+                current_date=current_date,
+            )
+            full_state = compute_fullness_state(char.current_fullness_pct)
+            meas = get_current_measurements(char)
+            parts = []
+            if abs(kcal_val) >= 1:
+                parts.append(f"{kcal_val:+.0f} kcal")
+            if abs(w_delta) >= 0.01:
+                parts.append(f"{w_delta:+.2f} lbs -> {char.current_weight_lbs:.2f} lbs")
+            if fullness_val is not None:
+                parts.append(f"Fullness {full_state['pct']:.0f}% (Belly {meas['belly_live_in']:.1f}\")")
+            if note_val:
+                parts.append(f"*{note_val}*")
+            if parts:
+                applied_notes.append(f"**{cname}**: " + " · ".join(parts))
+            milestone_notes.extend(m_notes)
+
+    cleaned = re.sub(tracker_pattern, "", cleaned, flags=re.IGNORECASE).strip()
+
+    # 2. Backward-compatible fallback for legacy [WEIGHT_DELTA: Fumiko=+0.1, ...]
+    legacy_pattern = r"\[WEIGHT_DELTA:\s*([^\]]+)\]"
+    legacy_match = re.search(legacy_pattern, cleaned, flags=re.IGNORECASE)
+    if legacy_match:
+        payload = legacy_match.group(1)
+        for part in payload.split(","):
+            if "=" not in part:
+                continue
+            name, val_str = [p.strip() for p in part.split("=", 1)]
+            if name not in characters:
+                continue
+            try:
+                delta = float(val_str)
+            except ValueError:
+                continue
+            delta = max(-0.45, min(0.50, round(delta, 2)))
+            if abs(delta) >= 0.01:
+                char = characters[name]
+                w_delta, m_notes = apply_meal_or_calorie_event(
+                    char,
+                    explicit_weight_delta=delta,
+                    note="Scene physical shift",
+                    day_counter=day_counter,
+                    current_date=current_date,
+                )
+                applied_notes.append(f"**{name}**: {w_delta:+.2f} lbs -> {char.current_weight_lbs:.2f} lbs")
+                milestone_notes.extend(m_notes)
+        cleaned = re.sub(legacy_pattern, "", cleaned, flags=re.IGNORECASE).strip()
+
     return cleaned, applied_notes, milestone_notes
 
 
@@ -1139,7 +1926,6 @@ def call_llm(
 
         try:
             client = anthropic.Anthropic(api_key=api_key)
-            # Anthropic requires the first message to have role="user"
             claude_msgs: List[Dict[str, str]] = []
             if messages and messages[0]["role"] == "assistant":
                 claude_msgs.append({"role": "user", "content": "Begin the opening scene."})
@@ -1151,7 +1937,8 @@ def call_llm(
 
             resp = client.messages.create(
                 model=model_name,
-                max_tokens=2048,
+                max_tokens=2500,
+                temperature=temperature,
                 system=system_prompt,
                 messages=claude_msgs,
             )
@@ -1291,11 +2078,23 @@ def transcribe_audio(
 
 
 # ============================================================================
-# 5. SESSION STATE INITIALIZATION
+# 5. SESSION STATE INITIALIZATION & BACKWARD-COMPATIBLE SAVE/LOAD
 # ============================================================================
 
 AUTOSAVE_PATH = Path("kitagawa_autosave.json")
 SAVES_DIR = Path("kitagawa_saves")
+
+
+def ensure_initial_history(
+    characters: Dict[str, CharacterDraft],
+    day_counter: int,
+    current_date: date,
+) -> None:
+    """Guarantee every character has at least a baseline/current snapshot and synced milestones."""
+    for char in characters.values():
+        if not char.weight_history:
+            record_weight_snapshot(char, day_counter, current_date, "Initial baseline snapshot")
+        sync_character_milestones(char)
 
 
 def build_save_dict() -> dict:
@@ -1309,6 +2108,7 @@ def build_save_dict() -> dict:
         "current_location": st.session_state.current_location,
         "day_counter": st.session_state.day_counter,
         "current_date": st.session_state.current_date.isoformat(),
+        "time_slot_idx": st.session_state.time_slot_idx,
         "calendar_events": st.session_state.calendar_events,
         "time_label": st.session_state.time_label,
         "messages": st.session_state.messages,
@@ -1317,14 +2117,26 @@ def build_save_dict() -> dict:
 
 
 def apply_save_dict(data: dict) -> None:
-    """Restore full RPG state from a saved dictionary."""
+    """Restore full RPG state from a saved dictionary (gracefully upgrading older saves)."""
     st.session_state.world = data.get("world", copy.deepcopy(WORLD_DRAFT))
     st.session_state.player = data.get("player", copy.deepcopy(PLAYER_DRAFT))
     valid_fields = set(CharacterDraft.__dataclass_fields__.keys())
-    st.session_state.characters = {
-        k: CharacterDraft(**{fk: fv for fk, fv in v.items() if fk in valid_fields})
-        for k, v in data.get("characters", {}).items()
-    } or copy.deepcopy(DEFAULT_CHARACTERS)
+
+    loaded_chars: Dict[str, CharacterDraft] = copy.deepcopy(DEFAULT_CHARACTERS)
+    for k, v in data.get("characters", {}).items():
+        base_dict = asdict(DEFAULT_CHARACTERS[k]) if k in DEFAULT_CHARACTERS else {}
+        merged = {**base_dict, **{fk: fv for fk, fv in v.items() if fk in valid_fields}}
+        if merged.get("diet_trend") not in DIET_PORTION_MULTIPLIERS:
+            merged["diet_trend"] = "Balanced / Maintenance"
+        if merged.get("eating_frequency") not in EATING_FREQUENCY_KCAL:
+            merged["eating_frequency"] = "3 regular meals"
+        if merged.get("food_quality") not in FOOD_QUALITY_FACTORS:
+            merged["food_quality"] = "Mixed / Everyday Home-Cooked"
+        if merged.get("activity_level") not in ACTIVITY_MULTIPLIERS:
+            merged["activity_level"] = "Light (Daily Walking)"
+        loaded_chars[k] = CharacterDraft(**merged)
+
+    st.session_state.characters = loaded_chars
     st.session_state.locations = data.get("locations", copy.deepcopy(LOCATIONS_DRAFT))
     st.session_state.current_location = data.get(
         "current_location", "Kitagawa Mansion (Main Floor, Exterior & Backyard)"
@@ -1335,6 +2147,7 @@ def apply_save_dict(data: dict) -> None:
         if "current_date" in data
         else DEFAULT_START_DATE
     )
+    st.session_state.time_slot_idx = int(data.get("time_slot_idx", 2)) % len(TIME_OF_DAY_SLOTS)
     st.session_state.calendar_events = data.get(
         "calendar_events", copy.deepcopy(DEFAULT_CALENDAR_EVENTS)
     )
@@ -1346,6 +2159,11 @@ def apply_save_dict(data: dict) -> None:
     st.session_state.last_saved_at = data.get("saved_at", "")
     st.session_state.editing_msg_idx = None
     st.session_state.trigger_regen = False
+    ensure_initial_history(
+        st.session_state.characters,
+        st.session_state.day_counter,
+        st.session_state.current_date,
+    )
 
 
 def save_status_to_disk(slot_name: str = "") -> str:
@@ -1419,6 +2237,8 @@ def init_state() -> None:
         st.session_state.day_counter = 1
     if "current_date" not in st.session_state:
         st.session_state.current_date = DEFAULT_START_DATE
+    if "time_slot_idx" not in st.session_state:
+        st.session_state.time_slot_idx = 2  # Afternoon (4:10 PM)
     if "calendar_events" not in st.session_state:
         st.session_state.calendar_events = copy.deepcopy(DEFAULT_CALENDAR_EVENTS)
     if "time_label" not in st.session_state:
@@ -1444,7 +2264,15 @@ def init_state() -> None:
     if "last_loaded_save_hash" not in st.session_state:
         st.session_state.last_loaded_save_hash = ""
     if "event_log" not in st.session_state:
-        st.session_state.event_log = ["Day 1 (Mar 5, 2027): Lara arrived at Kitagawa Mansion — 2 weeks before Nami's Championship Game."]
+        st.session_state.event_log = [
+            "Day 1 (Mar 5, 2027): Lara arrived at Kitagawa Mansion — 2 weeks before Nami's Championship Game."
+        ]
+
+    ensure_initial_history(
+        st.session_state.characters,
+        st.session_state.day_counter,
+        st.session_state.current_date,
+    )
 
 
 # ============================================================================
@@ -1463,22 +2291,23 @@ def main() -> None:
         """
         <style>
         .stat-pill {
-            padding: 0.45rem 0.75rem;
-            border-radius: 8px;
-            background: rgba(128, 128, 128, 0.12);
-            border: 1px solid rgba(128, 128, 128, 0.25);
-            font-size: 0.88rem;
-            margin-bottom: 0.4rem;
+            padding: 0.55rem 0.85rem;
+            border-radius: 10px;
+            background: rgba(128, 128, 128, 0.11);
+            border: 1px solid rgba(128, 128, 128, 0.28);
+            font-size: 0.86rem;
+            line-height: 1.38;
+            margin-bottom: 0.45rem;
         }
         </style>
         """,
         unsafe_allow_html=True,
     )
 
-    # ---------------- SIDEBAR: ENGINE, IMMERSION & HAZY TIME SKIPS ----------------
+    # ---------------- SIDEBAR: ENGINE, TIME-OF-DAY, IMMERSION & HAZY SKIPS ----------------
     with st.sidebar:
         st.title("⚙️ RPG Engine")
-        st.caption("Base Model: Claude Sonnet 5.5 · Non-Romance · Proportional Physics")
+        st.caption("Base Model: Claude Sonnet 5.5 · Non-Romance · Biometric Weight Physics")
 
         provider = st.selectbox(
             "AI Provider",
@@ -1521,6 +2350,183 @@ def main() -> None:
         temperature = st.slider("Creativity (Temperature)", 0.2, 1.0, 0.85, 0.05)
 
         st.divider()
+        st.subheader("🕰️ Scene Location & Time of Day")
+        loc_names = list(st.session_state.locations.keys())
+        cur_idx = (
+            loc_names.index(st.session_state.current_location)
+            if st.session_state.current_location in loc_names
+            else 0
+        )
+        new_loc = st.selectbox("Current Location", loc_names, index=cur_idx)
+        if new_loc != st.session_state.current_location:
+            st.session_state.current_location = new_loc
+            st.session_state.time_label = format_time_label(
+                st.session_state.current_date,
+                st.session_state.day_counter,
+                st.session_state.current_location,
+                TIME_OF_DAY_SLOTS[st.session_state.time_slot_idx],
+            )
+
+        if st.button("⏭️ Advance Time of Day (+Digestion)", use_container_width=True):
+            prev_slot = st.session_state.time_slot_idx
+            next_slot = (prev_slot + 1) % len(TIME_OF_DAY_SLOTS)
+            st.session_state.time_slot_idx = next_slot
+            rolled_midnight = next_slot == 0
+            if rolled_midnight:
+                prev_d = st.session_state.day_counter
+                prev_dt = st.session_state.current_date
+                st.session_state.day_counter += 1
+                st.session_state.current_date += timedelta(days=1)
+                for cname, char in st.session_state.characters.items():
+                    _, _, m_notes = apply_weight_drift(
+                        char,
+                        days=1,
+                        extra_daily_kcal=0.0,
+                        start_day_counter=prev_d,
+                        start_date=prev_dt,
+                        event_label="Overnight metabolic drift",
+                    )
+                    for m in m_notes:
+                        st.session_state.event_log.append(m)
+                st.session_state.event_log.append(
+                    f"New Day: Day {st.session_state.day_counter} ({st.session_state.current_date.strftime('%b %d, %Y')}) — overnight metabolism & fullness settled."
+                )
+            else:
+                for char in st.session_state.characters.values():
+                    advance_digestion_step(char, hours=4.0)
+            st.session_state.time_label = format_time_label(
+                st.session_state.current_date,
+                st.session_state.day_counter,
+                st.session_state.current_location,
+                TIME_OF_DAY_SLOTS[st.session_state.time_slot_idx],
+            )
+            save_status_to_disk()
+            st.rerun()
+
+        st.divider()
+        st.subheader("🔍 Physical & Biometric Fixation")
+        intensity = st.select_slider(
+            "Descriptive Intensity",
+            options=["Standard", "Intensive", "Hyper-Detailed"],
+            value="Intensive",
+        )
+        allow_auto_hints = st.checkbox(
+            "Auto-track scene calories, fullness & weight per turn",
+            value=True,
+            help="Parses AI [PHYSICAL_TRACKER: ...] telemetry for meal calories, post-meal belly swell, and gradual weight gain.",
+        )
+
+        st.divider()
+        st.subheader("🌫️ Hazy Time Skip")
+        skip_preset = st.selectbox("Skip Span", list(HAZY_SKIP_PRESETS.keys()))
+        routine_bias = st.selectbox("Routine / Household Drift", list(ROUTINE_BIAS_KCAL.keys()))
+        skip_note = st.text_input(
+            "Optional Focus (e.g. 'Nami learning pastries', 'Rainy week indoors')",
+            value="",
+        )
+
+        if st.button("Trigger Hazy Time Skip", use_container_width=True, type="primary"):
+            low_d, high_d = HAZY_SKIP_PRESETS[skip_preset]
+            days_passed = random.randint(low_d, high_d)
+            prev_date = st.session_state.current_date
+            prev_day_counter = st.session_state.day_counter
+            st.session_state.day_counter += days_passed
+            st.session_state.current_date = prev_date + timedelta(days=days_passed)
+            st.session_state.time_label = format_time_label(
+                st.session_state.current_date,
+                st.session_state.day_counter,
+                st.session_state.current_location,
+                TIME_OF_DAY_SLOTS[st.session_state.time_slot_idx],
+            )
+            passed_events = [
+                f"{ev_d.strftime('%b %d')} — {ev['title']} ({ev['category']})"
+                for da, ev_d, ev in get_upcoming_events(prev_date, st.session_state.calendar_events, limit=14)
+                if 0 < da <= days_passed
+            ]
+
+            bias_map = ROUTINE_BIAS_KCAL[routine_bias]
+            drift_lines = []
+            milestone_lines = []
+            for cname, char in st.session_state.characters.items():
+                _, note, m_notes = apply_weight_drift(
+                    char,
+                    days=days_passed,
+                    extra_daily_kcal=float(bias_map.get(cname, 0)),
+                    start_day_counter=prev_day_counter,
+                    start_date=prev_date,
+                    event_label=f"Hazy Skip ({routine_bias.split(' (')[0]})",
+                )
+                tier = get_weight_tier(char)
+                meas = get_current_measurements(char)
+                wardrobe = compute_wardrobe_fit(char)
+                drift_lines.append(
+                    f"- {cname}: {note} -> Tier: {tier['label']} | "
+                    f"B/W/H/Thigh: {meas['bust_in']:.1f}\" / {meas['waist_in']:.1f}\" / "
+                    f"{meas['hips_in']:.1f}\" / {meas['thigh_in']:.1f}\" | "
+                    f"Fit shift: {wardrobe['campus_fit']}"
+                )
+                milestone_lines.extend(m_notes)
+
+            summary_block = "\n".join(drift_lines)
+            st.session_state.event_log.append(
+                f"Hazy Skip (+{days_passed}d -> {st.session_state.current_date.strftime('%b %d, %Y')}, {routine_bias.split(' (')[0]}): "
+                + "; ".join(line.split(" -> ")[0].lstrip("- ") for line in drift_lines)
+            )
+            for m in milestone_lines:
+                st.session_state.event_log.append(m)
+
+            milestone_text = (
+                "\nTriggered Weight Milestones:\n" + "\n".join(f"- {m}" for m in milestone_lines)
+                if milestone_lines
+                else ""
+            )
+            passed_ev_text = (
+                "\nCalendar Events Passed During Skip:\n"
+                + "\n".join(f"- {pe}" for pe in passed_events)
+                if passed_events
+                else ""
+            )
+            skip_prompt = (
+                f"[HAZY TIME SKIP TRIGGERED — {days_passed} blurred days pass, "
+                f"from {prev_date.strftime('%b %d, %Y')} to {st.session_state.current_date.strftime('%b %d, %Y')}]\n"
+                f"Household Drift: {routine_bias}\n"
+                f"Focus Note: {skip_note or 'Everyday routines, Lara folding hidden calories into every meal, kitchen practice, and quiet cohabitation.'}\n"
+                f"Biometric & Wardrobe Shifts Across Skip:\n{summary_block}{milestone_text}{passed_ev_text}\n\n"
+                "Narrate an atmospheric, sensory-rich hazy time-skip montage showing how those meals, "
+                "habits, and routines gradually reshaped each sister's silhouette, 6-zone proportions, "
+                "primary fat-storage areas, movement/stamina, and exact clothing fit, then land cleanly "
+                "in a grounded present-tense scene at the updated time label."
+            )
+            st.session_state.messages.append({"role": "user", "content": skip_prompt})
+
+            sys_prompt = build_system_prompt(
+                st.session_state.world,
+                st.session_state.player,
+                st.session_state.characters,
+                st.session_state.locations,
+                st.session_state.current_location,
+                st.session_state.current_date,
+                st.session_state.calendar_events,
+                intensity,
+                st.session_state.time_label,
+                allow_auto_hints,
+            )
+            with st.spinner("Weaving hazy time skip..."):
+                reply = call_llm(
+                    provider, api_key, model_name, base_url,
+                    sys_prompt, st.session_state.messages, temperature
+                )
+                reply, _, _ = parse_and_apply_weight_hints(
+                    reply,
+                    st.session_state.characters,
+                    st.session_state.day_counter,
+                    st.session_state.current_date,
+                )
+            st.session_state.messages.append({"role": "assistant", "content": reply})
+            save_status_to_disk()
+            st.rerun()
+
+        st.divider()
         st.subheader("🎤 Voice-to-Text")
         stt_engine = st.selectbox(
             "Transcription Engine",
@@ -1546,127 +2552,7 @@ def main() -> None:
         auto_send_voice = st.checkbox(
             "Skip review and auto-send voice immediately",
             value=False,
-            help="Off by default so you can read and edit any misheard words before submitting.",
         )
-
-        st.divider()
-        st.subheader("📍 Scene Location")
-        loc_names = list(st.session_state.locations.keys())
-        cur_idx = loc_names.index(st.session_state.current_location) if st.session_state.current_location in loc_names else 0
-        st.session_state.current_location = st.selectbox(
-            "Current Location",
-            loc_names,
-            index=cur_idx,
-        )
-
-        st.divider()
-        st.subheader("🔍 Physical Fixation")
-        intensity = st.select_slider(
-            "Descriptive Intensity",
-            options=["Standard", "Intensive", "Hyper-Detailed"],
-            value="Intensive",
-        )
-        allow_auto_hints = st.checkbox(
-            "Allow AI gradual weight nudges per turn",
-            value=True,
-            help="Lets the AI append subtle (+/- 0.1 to 0.4 lb) shifts after notable meals or workouts.",
-        )
-
-        st.divider()
-        st.subheader("🌫️ Hazy Time Skip")
-        skip_preset = st.selectbox("Skip Span", list(HAZY_SKIP_PRESETS.keys()))
-        routine_bias = st.selectbox("Routine / Household Drift", list(ROUTINE_BIAS_KCAL.keys()))
-        skip_note = st.text_input(
-            "Optional Focus (e.g. 'Nami learning to cook', 'Rainy stretch')",
-            value="",
-        )
-
-        if st.button("Trigger Hazy Time Skip", use_container_width=True, type="primary"):
-            low_d, high_d = HAZY_SKIP_PRESETS[skip_preset]
-            days_passed = random.randint(low_d, high_d)
-            prev_date = st.session_state.current_date
-            st.session_state.day_counter += days_passed
-            st.session_state.current_date = prev_date + timedelta(days=days_passed)
-            st.session_state.time_label = format_time_label(
-                st.session_state.current_date,
-                st.session_state.day_counter,
-                st.session_state.current_location,
-                "Hazy Transition",
-            )
-            passed_events = [
-                f"{ev_d.strftime('%b %d')} — {ev['title']} ({ev['category']})"
-                for da, ev_d, ev in get_upcoming_events(prev_date, st.session_state.calendar_events, limit=12)
-                if 0 < da <= days_passed
-            ]
-
-            bias_map = ROUTINE_BIAS_KCAL[routine_bias]
-            drift_lines = []
-            milestone_lines = []
-            for cname, char in st.session_state.characters.items():
-                _, note, m_notes = apply_weight_drift(char, days_passed, bias_map.get(cname, 0.0))
-                tier = get_weight_tier(char)
-                meas = get_current_measurements(char)
-                drift_lines.append(
-                    f"- {cname}: {note} [{tier['label']} | "
-                    f"{meas['bust_in']:.1f}\" / {meas['waist_in']:.1f}\" / {meas['hips_in']:.1f}\"]"
-                )
-                milestone_lines.extend(m_notes)
-
-            summary_block = "\n".join(drift_lines)
-            st.session_state.event_log.append(
-                f"Hazy Skip (+{days_passed} days, {routine_bias}): "
-                + "; ".join(line.lstrip("- ") for line in drift_lines)
-            )
-            for m in milestone_lines:
-                st.session_state.event_log.append(m)
-
-            milestone_text = (
-                "\nTriggered Milestones:\n" + "\n".join(f"- {m}" for m in milestone_lines)
-                if milestone_lines
-                else ""
-            )
-
-            passed_ev_text = (
-                "\nCalendar Events Passed During Skip:\n"
-                + "\n".join(f"- {pe}" for pe in passed_events)
-                if passed_events
-                else ""
-            )
-            skip_prompt = (
-                f"[HAZY TIME SKIP TRIGGERED — roughly {days_passed} blurred days pass, "
-                f"from {prev_date.strftime('%b %d, %Y')} to {st.session_state.current_date.strftime('%b %d, %Y')}]\n"
-                f"Household Drift: {routine_bias}\n"
-                f"Focus Note: {skip_note or 'Everyday routines, Lara cooking, kitchen practice, and quiet cohabitation.'}\n"
-                f"Physical Shifts During Skip:\n{summary_block}{milestone_text}{passed_ev_text}\n\n"
-                "Narrate this hazy, impressionistic time skip with intense attention to how each "
-                "sister's body, bust/waist/hip proportions, primary fat-storage zones, posture, "
-                "stamina, and clothing fit quietly and proportionally shifted across those blurred "
-                "days (reflecting their eating habits, food quality, activity, and any triggered "
-                "milestones), then drop Lara into a grounded present-tense scene."
-            )
-            st.session_state.messages.append({"role": "user", "content": skip_prompt})
-
-            sys_prompt = build_system_prompt(
-                st.session_state.world,
-                st.session_state.player,
-                st.session_state.characters,
-                st.session_state.locations,
-                st.session_state.current_location,
-                st.session_state.current_date,
-                st.session_state.calendar_events,
-                intensity,
-                st.session_state.time_label,
-                allow_auto_hints,
-            )
-            with st.spinner("Weaving hazy time skip..."):
-                reply = call_llm(
-                    provider, api_key, model_name, base_url,
-                    sys_prompt, st.session_state.messages, temperature
-                )
-                reply, _, _ = parse_and_apply_weight_hints(reply, st.session_state.characters)
-            st.session_state.messages.append({"role": "assistant", "content": reply})
-            save_status_to_disk()
-            st.rerun()
 
         st.divider()
         st.subheader("💾 Save & Resume Status")
@@ -1714,7 +2600,6 @@ def main() -> None:
             file_name=f"kitagawa_day{st.session_state.day_counter}_save.json",
             mime="application/json",
             use_container_width=True,
-            help="Portable backup file — recommended if playing on Streamlit Cloud.",
         )
         uploaded = st.file_uploader("⬆️ Load Backup JSON", type=["json"])
         if uploaded is not None:
@@ -1739,7 +2624,7 @@ def main() -> None:
                 pass
             for key in [
                 "state_initialized", "resumed_from_save", "world", "player", "characters",
-                "locations", "current_location", "day_counter", "current_date",
+                "locations", "current_location", "day_counter", "current_date", "time_slot_idx",
                 "calendar_events", "time_label", "messages", "event_log",
                 "editing_msg_idx", "trigger_regen", "pending_voice_text",
                 "voice_preview_box", "clear_voice_box", "last_audio_hash",
@@ -1748,7 +2633,7 @@ def main() -> None:
                 st.session_state.pop(key, None)
             st.rerun()
 
-    # ---------------- MAIN HEADER & LIVE PHYSICAL STRIP ----------------
+    # ---------------- MAIN HEADER & LIVE BIOMETRIC STRIP ----------------
     st.title(st.session_state.world["title"])
     st.caption(
         f"🕰️ {st.session_state.time_label} · 📍 **{st.session_state.current_location}** · "
@@ -1759,8 +2644,11 @@ def main() -> None:
     for col, (cname, char) in zip(cols, st.session_state.characters.items()):
         tier = get_weight_tier(char)
         meas = get_current_measurements(char)
+        bio = compute_bmi_and_body_fat(char)
         energy = compute_energy_profile(char)
-        delta_sign = "+" if tier["delta"] > 0 else ""
+        fullness = compute_fullness_state(char.current_fullness_pct)
+        delta_sign = "+" if tier["precise_delta"] > 0 else ""
+
         badges = []
         if cname == "Fumiko" and char.has_experienced_weight_gain:
             badges.append("Secretly loves gaining")
@@ -1769,14 +2657,26 @@ def main() -> None:
                 badges.append("Cooking arc")
             if char.story_flags.get("quit_basketball"):
                 badges.append("Quit basketball")
+            if tier["precise_delta"] >= 2.5:
+                badges.append("Plays w/ softness")
+        if len(char.unlocked_milestones) > 0:
+            badges.append(f"✨ {len(char.unlocked_milestones)}/5 milestones")
         badge_html = f"<br><small>🏷️ {' · '.join(badges)}</small>" if badges else ""
+
+        belly_note = (
+            f" (Belly {meas['belly_live_in']:.1f}\")"
+            if meas["post_meal_swell_in"] >= 0.2
+            else ""
+        )
         with col:
             st.markdown(
-                f"<div class='stat-pill'><b>{cname}</b> ({char.height_str})<br>"
-                f"{char.current_weight_lbs:.1f} lbs ({delta_sign}{tier['delta']:.1f}) · "
+                f"<div class='stat-pill'><b>{cname}</b> ({char.height_str} · BMI {bio['bmi']:.1f} · ~{bio['body_fat_pct']:.1f}% BF)<br>"
+                f"<b>{char.current_weight_lbs:.2f} lbs</b> ({delta_sign}{tier['precise_delta']:.2f} lbs) · "
                 f"<i>{tier['label']}</i><br>"
-                f"<small>📏 B/W/H: {meas['bust_in']:.1f}\" / {meas['waist_in']:.1f}\" / {meas['hips_in']:.1f}\"</small><br>"
-                f"<small>📈 Pace: {energy['weekly_lbs']:+.2f} lbs/wk ({energy['net_kcal']:+d} kcal/d)</small>"
+                f"<small>📏 B/W/H/Th: {meas['bust_in']:.1f}\" / {meas['waist_in']:.1f}\"{belly_note} / "
+                f"{meas['hips_in']:.1f}\" / {meas['thigh_in']:.1f}\"</small><br>"
+                f"<small>🍽️ Fullness: {fullness['pct']:.0f}% ({fullness['label']}) · "
+                f"📈 {energy['weekly_lbs']:+.2f} lbs/wk ({energy['net_kcal']:+d} kcal/d)</small>"
                 f"{badge_html}</div>",
                 unsafe_allow_html=True,
             )
@@ -1784,7 +2684,7 @@ def main() -> None:
     tab_play, tab_weight, tab_calendar, tab_draft, tab_prompt = st.tabs(
         [
             "📖 Story & Play",
-            "⚖️ Weight & Physical Tracker",
+            "⚖️ Biometric & Weight-Gain Tracker",
             "📅 Yearly Calendar & Seasons",
             "⚙️ Character & World Editor",
             "🧠 Live System Prompt",
@@ -1844,7 +2744,7 @@ def main() -> None:
                         st.session_state.editing_msg_idx = idx
                         st.rerun()
 
-        typed_input = st.chat_input(f"What does {st.session_state.player['name']} do or say?")
+        typed_input = st.chat_input(f"What does {st.session_state.player['name']} do, cook, or say?")
         user_input = typed_input
 
         if st.session_state.clear_voice_box:
@@ -1920,67 +2820,209 @@ def main() -> None:
                     sys_prompt, st.session_state.messages, temperature
                 )
                 cleaned_reply, nudges, milestones = parse_and_apply_weight_hints(
-                    reply, st.session_state.characters
+                    reply,
+                    st.session_state.characters,
+                    st.session_state.day_counter,
+                    st.session_state.current_date,
                 )
                 if nudges:
-                    st.session_state.event_log.append("Organic shift: " + ", ".join(nudges))
-                    cleaned_reply += f"\n\n*⚖️ Subtle physical shift recorded: {', '.join(nudges)}*"
+                    plain_log = re.sub(r"[*_`]", "", "; ".join(nudges))
+                    st.session_state.event_log.append(f"Day {st.session_state.day_counter} Scene Telemetry: {plain_log}")
+                    cleaned_reply += "\n\n⚖️ **Live Biometric & Meal Telemetry:**\n" + "\n".join(f"- {n}" for n in nudges)
                 if milestones:
                     for m in milestones:
                         st.session_state.event_log.append(m)
-                    cleaned_reply += "\n\n*✨ " + " | ".join(milestones) + "*"
+                    cleaned_reply += "\n\n✨ **Milestone Unlocked:**\n" + "\n".join(f"- *{m}*" for m in milestones)
             st.session_state.messages.append({"role": "assistant", "content": cleaned_reply})
             save_status_to_disk()
             st.rerun()
 
-    # ---------------- TAB 2: WEIGHT & PHYSICAL TRACKER ----------------
+    # ---------------- TAB 2: BIOMETRIC & WEIGHT-GAIN TRACKER ----------------
     with tab_weight:
-        st.subheader("Proportional Weight Gain, Loss & Measurement Engine")
+        st.subheader("⚖️ High-Precision Biometric, Fullness & Wardrobe-Strain Tracker")
         st.caption(
-            "Weight gain and loss start slow and scale proportionally from each sister's "
-            "metabolism, portion size, eating frequency, food quality, and physical activity "
-            "(3,500 kcal ≈ 1 lb, updated day-by-day during hazy time skips)."
+            "Tracks permanent adipose weight at 0.01-lb precision (3,500 kcal ≈ 1.00 lb), immediate post-meal "
+            "belly distension, 6-zone body measurements, BMI/body-fat estimates, live garment fit, and "
+            "longitudinal weight history."
         )
 
+        # --- Multi-Sister Comparative Summary Table & Trajectory Chart ---
+        overview_rows = []
+        all_days_set = set()
         for cname, char in st.session_state.characters.items():
             tier = get_weight_tier(char)
             meas = get_current_measurements(char)
+            bio = compute_bmi_and_body_fat(char)
             energy = compute_energy_profile(char)
-            delta_sign = "+" if tier["delta"] > 0 else ""
+            vel = compute_weight_velocity(char, st.session_state.day_counter)
+            fullness = compute_fullness_state(char.current_fullness_pct)
+            overview_rows.append(
+                {
+                    "Sister": cname,
+                    "Height": char.height_str,
+                    "Base (lbs)": f"{char.baseline_weight_lbs:.1f}",
+                    "Current (lbs)": f"{char.current_weight_lbs:.2f}",
+                    "Net Gain": f"{tier['precise_delta']:+.2f} lbs",
+                    "Peak (lbs)": f"{char.peak_weight_lbs:.1f}",
+                    "BMI / BF%": f"{bio['bmi']:.1f} ({bio['body_fat_pct']:.1f}%)",
+                    "B / W (Live Belly) / H / Th": (
+                        f"{meas['bust_in']:.1f}\" / {meas['waist_in']:.1f}\" ({meas['belly_live_in']:.1f}\") / "
+                        f"{meas['hips_in']:.1f}\" / {meas['thigh_in']:.1f}\""
+                    ),
+                    "Fullness": f"{fullness['pct']:.0f}% ({fullness['label']})",
+                    "Pace": f"{energy['weekly_lbs']:+.2f} lbs/wk ({energy['net_kcal']:+d} kcal/d)",
+                    "Next Tier ETA": (
+                        f"{vel['days_to_next_tier']}d ({tier['lbs_to_next_tier']:.1f} lbs)"
+                        if vel["days_to_next_tier"]
+                        else f"{tier['lbs_to_next_tier']:.1f} lbs"
+                    ),
+                    "Tier": tier["label"],
+                }
+            )
+            for snap in char.weight_history:
+                all_days_set.add(int(snap["day"]))
+
+        st.dataframe(overview_rows, use_container_width=True, hide_index=True)
+
+        # Longitudinal Weight & Net-Gain Charts when >= 2 history days exist
+        sorted_days = sorted(all_days_set)
+        if len(sorted_days) >= 2:
+            ch1, ch2 = st.columns(2)
+            weight_series: List[Dict[str, Any]] = []
+            gain_series: List[Dict[str, Any]] = []
+
+            for d_num in sorted_days:
+                w_row: Dict[str, Any] = {"Day": d_num}
+                g_row: Dict[str, Any] = {"Day": d_num}
+                for cname, char in st.session_state.characters.items():
+                    candidates = [h for h in char.weight_history if int(h["day"]) <= d_num]
+                    snap = candidates[-1] if candidates else char.weight_history[0]
+                    w_row[cname] = float(snap["weight_lbs"])
+                    g_row[cname] = float(snap["delta_lbs"])
+                weight_series.append(w_row)
+                gain_series.append(g_row)
+
+            with ch1:
+                st.markdown("**📈 Total Weight Progression (lbs by Day)**")
+                st.line_chart(weight_series, x="Day")
+            with ch2:
+                st.markdown("**📈 Net Weight Gain vs. Baseline (lbs by Day)**")
+                st.line_chart(gain_series, x="Day")
+        else:
+            st.caption("💡 Advance a day, feed a meal, or trigger a Hazy Time Skip to populate longitudinal weight-progression charts.")
+
+        # --- Quick Manual Meal / Tasting / Workout Logger ---
+        with st.expander("🍽️ Quick Kitchen Feed, Tasting & Workout Logger", expanded=False):
+            qf1, qf2, qf3 = st.columns([1.2, 2.2, 1])
+            with qf1:
+                feed_targets = st.multiselect(
+                    "Who is eating / training?",
+                    list(st.session_state.characters.keys()),
+                    default=list(st.session_state.characters.keys()),
+                )
+            with qf2:
+                chosen_meal = st.selectbox("Meal or Activity Preset", list(QUICK_MEAL_PRESETS.keys()))
+            with qf3:
+                st.write("")
+                st.write("")
+                if st.button("Apply to Selected", type="primary", use_container_width=True) and feed_targets:
+                    preset = QUICK_MEAL_PRESETS[chosen_meal]
+                    log_bits = []
+                    ms_triggered = []
+                    for t_name in feed_targets:
+                        t_char = st.session_state.characters[t_name]
+                        w_d, ms = apply_meal_or_calorie_event(
+                            t_char,
+                            kcal_delta=float(preset["kcal"]),
+                            fullness_target_or_delta=float(preset["fullness_delta"]),
+                            is_fullness_absolute=False,
+                            note=str(preset["label"]),
+                            day_counter=st.session_state.day_counter,
+                            current_date=st.session_state.current_date,
+                        )
+                        log_bits.append(f"{t_name} ({w_d:+.2f} lbs, {t_char.current_fullness_pct:.0f}% full)")
+                        ms_triggered.extend(ms)
+                    st.session_state.event_log.append(
+                        f"Day {st.session_state.day_counter} Kitchen/Activity Log ({chosen_meal.split(' (')[0]}): "
+                        + ", ".join(log_bits)
+                    )
+                    for m in ms_triggered:
+                        st.session_state.event_log.append(m)
+                    save_status_to_disk()
+                    st.rerun()
+
+        # --- Per-Sister Detailed Biometric & Lifestyle Cards ---
+        for cname, char in st.session_state.characters.items():
+            tier = get_weight_tier(char)
+            meas = get_current_measurements(char)
+            bio = compute_bmi_and_body_fat(char)
+            energy = compute_energy_profile(char)
+            vel = compute_weight_velocity(char, st.session_state.day_counter)
+            fullness = compute_fullness_state(char.current_fullness_pct)
+            wardrobe = compute_wardrobe_fit(char)
+            delta_sign = "+" if tier["precise_delta"] > 0 else ""
+
             with st.expander(
-                f"{cname} — {char.current_weight_lbs:.1f} lbs ({delta_sign}{tier['delta']:.1f} lbs · "
-                f"{tier['label']} · {energy['weekly_lbs']:+.2f} lbs/wk)",
+                f"{cname} — {char.current_weight_lbs:.2f} lbs ({delta_sign}{tier['precise_delta']:.2f} lbs · "
+                f"{tier['label']} · BMI {bio['bmi']:.1f} · {energy['weekly_lbs']:+.2f} lbs/wk)",
                 expanded=True,
             ):
+                tier_span_progress = 0.0
+                for low, high, lbl, _ in WEIGHT_TIERS:
+                    if lbl == tier["label"]:
+                        if low > -500 and high < 500:
+                            tier_span_progress = max(
+                                0.0, min(1.0, (tier["precise_delta"] - low) / max(0.1, high - low))
+                            )
+                        elif high >= 500:
+                            tier_span_progress = 1.0
+                        break
+                eta_txt = (
+                    f" · Est. {vel['days_to_next_tier']} days at current surplus"
+                    if vel["days_to_next_tier"]
+                    else ""
+                )
+                st.progress(
+                    tier_span_progress,
+                    text=(
+                        f"Tier Progression: {tier['label']} → {tier['next_tier_label']} "
+                        f"({tier['lbs_to_next_tier']:.2f} lbs remaining{eta_txt})"
+                    ),
+                )
+
                 r1c1, r1c2, r1c3 = st.columns(3)
                 with r1c1:
+                    d_keys = list(DIET_PORTION_MULTIPLIERS.keys())
                     char.diet_trend = st.selectbox(
                         "Diet / Portion Size",
-                        list(DIET_PORTION_MULTIPLIERS.keys()),
-                        index=list(DIET_PORTION_MULTIPLIERS.keys()).index(char.diet_trend),
+                        d_keys,
+                        index=d_keys.index(char.diet_trend) if char.diet_trend in d_keys else 2,
                         key=f"diet_{cname}",
                     )
                 with r1c2:
+                    f_keys = list(EATING_FREQUENCY_KCAL.keys())
                     char.eating_frequency = st.selectbox(
                         "Eating Frequency",
-                        list(EATING_FREQUENCY_KCAL.keys()),
-                        index=list(EATING_FREQUENCY_KCAL.keys()).index(char.eating_frequency),
+                        f_keys,
+                        index=f_keys.index(char.eating_frequency) if char.eating_frequency in f_keys else 1,
                         key=f"freq_{cname}",
                     )
                 with r1c3:
+                    q_keys = list(FOOD_QUALITY_FACTORS.keys())
                     char.food_quality = st.selectbox(
                         "Typical Food Quality",
-                        list(FOOD_QUALITY_FACTORS.keys()),
-                        index=list(FOOD_QUALITY_FACTORS.keys()).index(char.food_quality),
+                        q_keys,
+                        index=q_keys.index(char.food_quality) if char.food_quality in q_keys else 1,
                         key=f"qual_{cname}",
                     )
 
-                r2c1, r2c2, r2c3 = st.columns(3)
+                r2c1, r2c2, r2c3, r2c4 = st.columns(4)
                 with r2c1:
+                    a_keys = list(ACTIVITY_MULTIPLIERS.keys())
                     char.activity_level = st.selectbox(
                         "Physical Activity",
-                        list(ACTIVITY_MULTIPLIERS.keys()),
-                        index=list(ACTIVITY_MULTIPLIERS.keys()).index(char.activity_level),
+                        a_keys,
+                        index=a_keys.index(char.activity_level) if char.activity_level in a_keys else 1,
                         key=f"act_{cname}",
                     )
                 with r2c2:
@@ -1993,36 +3035,61 @@ def main() -> None:
                     manual_w = st.number_input(
                         "Current Weight (lbs)",
                         min_value=75.0,
-                        max_value=320.0,
-                        value=float(char.current_weight_lbs),
-                        step=0.5,
+                        max_value=380.0,
+                        value=float(round(char.current_weight_lbs, 2)),
+                        step=0.25,
+                        format="%.2f",
                         key=f"weight_{cname}",
                     )
-                    if round(manual_w, 1) != char.current_weight_lbs:
-                        char.current_weight_lbs = round(manual_w, 1)
+                    if round(manual_w, 2) != round(char.current_weight_lbs, 2):
+                        char.current_weight_lbs = round(manual_w, 2)
+                        record_weight_snapshot(
+                            char,
+                            st.session_state.day_counter,
+                            st.session_state.current_date,
+                            "Manual weight adjustment",
+                        )
                         new_ms = sync_character_milestones(char)
                         for m in new_ms:
                             st.session_state.event_log.append(m)
+                with r2c4:
+                    char.current_fullness_pct = st.slider(
+                        "Stomach Fullness (%)",
+                        0.0, 125.0, float(char.current_fullness_pct), 5.0,
+                        key=f"fullness_{cname}",
+                    )
 
                 energy = compute_energy_profile(char)
                 meas = get_current_measurements(char)
+                bio = compute_bmi_and_body_fat(char)
+                fullness = compute_fullness_state(char.current_fullness_pct)
+                wardrobe = compute_wardrobe_fit(char)
 
-                e1, e2, e3, e4 = st.columns(4)
+                e1, e2, e3, e4, e5 = st.columns(5)
                 e1.metric("Daily Burn (TDEE)", f"{energy['tdee']} kcal")
                 e2.metric("Est. Daily Intake", f"{energy['intake']} kcal")
                 e3.metric("Net Balance", f"{energy['net_kcal']:+d} kcal/d")
-                e4.metric("Projected Pace", f"{energy['weekly_lbs']:+.2f} lbs/wk")
+                e4.metric("Weekly / Monthly Pace", f"{energy['weekly_lbs']:+.2f} lb/wk", f"{energy['monthly_lbs']:+.1f} lb/mo")
+                e5.metric("BMI & Est. Body Fat", f"{bio['bmi']:.1f} BMI", f"~{bio['body_fat_pct']:.1f}% BF ({bio['body_fat_delta']:+.1f}%)")
 
-                m1, m2, m3 = st.columns(3)
-                m1.metric("Live Bust", f"{meas['bust_in']:.1f}\"", f"{meas['bust_delta']:+.1f}\" vs baseline")
-                m2.metric("Live Waist / Belly", f"{meas['waist_in']:.1f}\"", f"{meas['waist_delta']:+.1f}\" vs baseline")
-                m3.metric("Live Hips", f"{meas['hips_in']:.1f}\"", f"{meas['hips_delta']:+.1f}\" vs baseline")
+                m1, m2, m3, m4, m5, m6 = st.columns(6)
+                m1.metric("Bust", f"{meas['bust_in']:.1f}\"", f"{meas['bust_delta']:+.1f}\"")
+                m2.metric("Resting Waist", f"{meas['waist_in']:.1f}\"", f"{meas['waist_delta']:+.1f}\"")
+                m3.metric("Live Belly (w/ Meal)", f"{meas['belly_live_in']:.1f}\"", f"+{meas['post_meal_swell_in']:.1f}\" meal swell")
+                m4.metric("Hips", f"{meas['hips_in']:.1f}\"", f"{meas['hips_delta']:+.1f}\"")
+                m5.metric("Thigh", f"{meas['thigh_in']:.1f}\"", f"{meas['thigh_delta']:+.1f}\"")
+                m6.metric("Upper Arm", f"{meas['arm_in']:.1f}\"", f"{meas['arm_delta']:+.1f}\"")
 
-                st.caption(f"**Fat-Storage Profile:** {char.fat_distribution_profile}")
+                st.markdown(
+                    f"- **🍽️ Immediate Fullness State ({fullness['label']}):** {fullness['description']}\n"
+                    f"- **👔 Campus Wardrobe Fit:** {wardrobe['campus_fit']}\n"
+                    f"- **🏠 At-Home Loungewear Fit:** {wardrobe['home_fit']}\n"
+                    f"- **🧬 Fat-Storage Profile:** {char.fat_distribution_profile}"
+                )
 
                 if cname == "Fumiko":
                     char.has_experienced_weight_gain = st.checkbox(
-                        "Experienced weight gain for the first time (secretly loves it; only talks with Lara)",
+                        "Experienced weight gain for the first time (secretly loves it; only talks privately with Lara)",
                         value=char.has_experienced_weight_gain,
                         key="fumiko_wg_milestone",
                     )
@@ -2030,14 +3097,14 @@ def main() -> None:
                     f1, f2 = st.columns(2)
                     with f1:
                         char.story_flags["secretly_learning_to_cook"] = st.checkbox(
-                            "Secretly learning to cook",
+                            "Secretly learning to cook (+135 kcal/day taste-testing)",
                             value=char.story_flags.get("secretly_learning_to_cook", True),
                             key="nami_cook_flag",
                         )
                     with f2:
                         prev_quit = char.story_flags.get("quit_basketball", False)
                         new_quit = st.checkbox(
-                            "Decided to quit basketball (drops activity level)",
+                            "Decided to quit basketball (drops activity level to Sedentary)",
                             value=prev_quit,
                             key="nami_quit_bball_flag",
                         )
@@ -2051,10 +3118,21 @@ def main() -> None:
                             else:
                                 char.activity_level = "Intense Training (Daily Sports)"
 
-                st.info(f"**Active AI Physical Cues:** {tier['description']}")
+                ms_defs = CHARACTER_MILESTONE_DEFS.get(cname, [])
+                if ms_defs:
+                    ms_badges = [
+                        f"✅ +{th:.1f} lbs" if mid in char.unlocked_milestones else f"⬜ +{th:.1f} lbs"
+                        for mid, th, _ in ms_defs
+                    ]
+                    st.caption("**Progressive Weight Milestones:** " + "  ·  ".join(ms_badges))
 
-        st.subheader("Recent Physical & Time-Skip Log")
-        for entry in reversed(st.session_state.event_log[-10:]):
+                if char.meal_log:
+                    st.caption("**Recent Scene Meals/Shifts:** " + "  |  ".join(reversed(char.meal_log[-4:])))
+
+                st.info(f"**Active AI Anatomical Synthesis:** {build_anatomical_synthesis(char)}")
+
+        st.subheader("📜 Recent Physical, Meal & Time-Skip Log")
+        for entry in reversed(st.session_state.event_log[-14:]):
             st.markdown(f"- {entry}")
 
     # ---------------- TAB 3: YEARLY CALENDAR & SEASONS ----------------
@@ -2066,7 +3144,7 @@ def main() -> None:
         s1.metric("Current Date", st.session_state.current_date.strftime("%b %d, %Y"))
         s2.metric("Academic Term", seasons["academic_term"].split(" (")[0])
         s3.metric("Nami · Basketball", seasons["nami_basketball"])
-        s4.metric("Fumiko / Yua", "Active Schedule")
+        s4.metric("Day Counter", f"Day {st.session_state.day_counter}")
 
         st.markdown(
             f"- **🏀 Nami's Basketball Season:** {seasons['nami_basketball']}\n"
@@ -2074,7 +3152,7 @@ def main() -> None:
             f"- **📐 Yua's US Math Competitions:** {seasons['yua_math']}"
         )
 
-        st.markdown("#### Advance Calendar Date (Applies Proportional Daily Drift)")
+        st.markdown("#### Advance Calendar Date (Applies High-Precision Daily Metabolic Drift)")
         adv1, adv2, adv3, adv4 = st.columns(4)
         advance_days = 0
         with adv1:
@@ -2093,19 +3171,32 @@ def main() -> None:
                 advance_days = next_da
 
         if advance_days > 0:
+            prev_d = st.session_state.day_counter
+            prev_dt = st.session_state.current_date
             st.session_state.day_counter += advance_days
             st.session_state.current_date += timedelta(days=advance_days)
             st.session_state.time_label = format_time_label(
                 st.session_state.current_date,
                 st.session_state.day_counter,
                 st.session_state.current_location,
+                TIME_OF_DAY_SLOTS[st.session_state.time_slot_idx],
             )
+            drift_summaries = []
             for cname, char in st.session_state.characters.items():
-                _, note, m_notes = apply_weight_drift(char, advance_days, 0.0)
+                _, note, m_notes = apply_weight_drift(
+                    char,
+                    days=advance_days,
+                    extra_daily_kcal=0.0,
+                    start_day_counter=prev_d,
+                    start_date=prev_dt,
+                    event_label=f"Calendar +{advance_days}d advance",
+                )
+                drift_summaries.append(f"{cname} {note}")
                 for m in m_notes:
                     st.session_state.event_log.append(m)
             st.session_state.event_log.append(
-                f"Calendar advanced +{advance_days}d to {st.session_state.current_date.strftime('%b %d, %Y')}."
+                f"Calendar advanced +{advance_days}d to {st.session_state.current_date.strftime('%b %d, %Y')}: "
+                + "; ".join(drift_summaries)
             )
             save_status_to_disk()
             st.rerun()
@@ -2152,8 +3243,8 @@ def main() -> None:
 
     # ---------------- TAB 4: CHARACTER & WORLD EDITOR ----------------
     with tab_draft:
-        st.subheader("Character, Player & World Settings")
-        st.caption("Edit anything here on the fly — changes apply to the very next AI turn.")
+        st.subheader("Character, Biometric Scaling, Player & World Settings")
+        st.caption("Edit anything here on the fly — changes apply immediately to the very next AI turn.")
 
         with st.expander("Player Character: Lara", expanded=True):
             p1, p2 = st.columns([3, 1])
@@ -2170,14 +3261,14 @@ def main() -> None:
                 value=st.session_state.player.get(
                     "appearance_and_metabolism", PLAYER_DRAFT["appearance_and_metabolism"]
                 ),
-                height=75,
+                height=80,
             )
             st.session_state.player["cooking_style"] = st.text_area(
                 "Lara's Always-Cooking Habit & Unnoticeable High-Calorie Ingredients",
                 value=st.session_state.player.get(
                     "cooking_style", PLAYER_DRAFT["cooking_style"]
                 ),
-                height=95,
+                height=100,
             )
             st.session_state.player["personality"] = st.text_area(
                 "Lara's Personality",
@@ -2206,35 +3297,54 @@ def main() -> None:
         )
 
         for cname, char in st.session_state.characters.items():
-            with st.expander(f"Character Settings: {cname}", expanded=False):
-                b1, b2, b3 = st.columns(3)
+            with st.expander(f"Character Biometric & Narrative Settings: {cname}", expanded=False):
+                b1, b2, b3, b4, b5 = st.columns(5)
                 with b1:
                     char.baseline_bust_in = st.number_input(
-                        "Baseline Bust (in)", 26.0, 60.0, float(char.baseline_bust_in), 0.5,
+                        "Base Bust (in)", 26.0, 60.0, float(char.baseline_bust_in), 0.5,
                         key=f"bbust_{cname}",
                     )
                     char.dist_bust_per_lb = st.slider(
-                        "Bust gain/loss (in per lb)", 0.02, 0.25, float(char.dist_bust_per_lb), 0.01,
+                        "Bust in/lb", 0.02, 0.25, float(char.dist_bust_per_lb), 0.005,
                         key=f"dbust_{cname}",
                     )
                 with b2:
                     char.baseline_waist_in = st.number_input(
-                        "Baseline Waist / Belly (in)", 19.0, 60.0, float(char.baseline_waist_in), 0.5,
+                        "Base Waist (in)", 19.0, 60.0, float(char.baseline_waist_in), 0.5,
                         key=f"bwaist_{cname}",
                     )
                     char.dist_waist_per_lb = st.slider(
-                        "Waist/Belly gain/loss (in per lb)", 0.02, 0.25, float(char.dist_waist_per_lb), 0.01,
+                        "Waist in/lb", 0.02, 0.25, float(char.dist_waist_per_lb), 0.005,
                         key=f"dwaist_{cname}",
                     )
                 with b3:
                     char.baseline_hips_in = st.number_input(
-                        "Baseline Hips (in)", 28.0, 70.0, float(char.baseline_hips_in), 0.5,
+                        "Base Hips (in)", 28.0, 70.0, float(char.baseline_hips_in), 0.5,
                         key=f"bhips_{cname}",
                     )
                     char.dist_hips_per_lb = st.slider(
-                        "Hips gain/loss (in per lb)", 0.02, 0.25, float(char.dist_hips_per_lb), 0.01,
+                        "Hips in/lb", 0.02, 0.25, float(char.dist_hips_per_lb), 0.005,
                         key=f"dhips_{cname}",
                     )
+                with b4:
+                    char.baseline_thigh_in = st.number_input(
+                        "Base Thigh (in)", 15.0, 45.0, float(char.baseline_thigh_in), 0.5,
+                        key=f"bthigh_{cname}",
+                    )
+                    char.dist_thigh_per_lb = st.slider(
+                        "Thigh in/lb", 0.02, 0.22, float(char.dist_thigh_per_lb), 0.005,
+                        key=f"dthigh_{cname}",
+                    )
+                with b5:
+                    char.baseline_arm_in = st.number_input(
+                        "Base Arm (in)", 7.5, 25.0, float(char.baseline_arm_in), 0.2,
+                        key=f"barm_{cname}",
+                    )
+                    char.dist_arm_per_lb = st.slider(
+                        "Arm in/lb", 0.01, 0.15, float(char.dist_arm_per_lb), 0.005,
+                        key=f"darm_{cname}",
+                    )
+
                 char.fat_distribution_profile = st.text_area(
                     "Fat-Storage Distribution Profile (Where she builds weight most)",
                     value=char.fat_distribution_profile,
@@ -2284,7 +3394,7 @@ def main() -> None:
     # ---------------- TAB 5: LIVE SYSTEM PROMPT INSPECTOR ----------------
     with tab_prompt:
         st.subheader("Live Prompt Sent to the AI")
-        st.caption("Useful while developing in VS Code to verify physical fixation and non-romance guardrails.")
+        st.caption("Inspect the full dynamic biometric, wardrobe-physics, and narrative system prompt.")
         live_prompt = build_system_prompt(
             st.session_state.world,
             st.session_state.player,
