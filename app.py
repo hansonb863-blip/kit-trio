@@ -1938,7 +1938,6 @@ def call_llm(
             resp = client.messages.create(
                 model=model_name,
                 max_tokens=2500,
-                temperature=temperature,
                 system=system_prompt,
                 messages=claude_msgs,
             )
